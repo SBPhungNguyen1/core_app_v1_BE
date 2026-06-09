@@ -1,0 +1,19 @@
+{
+  "IS_BOOLEAN": "$t(index.{property}) phải là kiểu boolean",
+  "IS_EMAIL": "$t(index.{property}) phải là email hợp lệ",
+  "IS_IN": "$t(index.{property}) phải là một trong các giá trị: {constraints.0}",
+  "IS_INT": "$t(index.{property}) phải là số nguyên",
+  "IS_NOT_EMPTY": "$t(index.{property}) không được để trống",
+  "IS_NUMBER": "$t(index.{property}) phải là số",
+  "IS_STRING": "$t(index.{property}) phải là chuỗi",
+  "IS_UUID": "$t(index.{property}) phải là UUID hợp lệ",
+  "IS_DATE_STRING": "$t(index.{property}) phải là chuỗi ngày giờ hợp lệ",
+  "IS_DATE_FORMAT": "$t(index.{property}) phải đúng định dạng ngày {constraints.0}",
+  "MAX_LENGTH": "$t(index.{property}) phải có độ dài tối đa {constraints.0} ký tự",
+  "MIN_LENGTH": "$t(index.{property}) phải có độ dài tối thiểu {constraints.0} ký tự",
+  "MIN": "$t(index.{property}) phải lớn hơn hoặc bằng {constraints.0}",
+  "MAX": "$t(index.{property}) phải nhỏ hơn hoặc bằng {constraints.0}",
+  "IS_ARRAY": "$t(index.{property}) phải là một mảng",
+  "COMPARE_FIELD": "$t(index.{property}) phải khớp với $t(index.{constraints.0})",
+  "IS_ENUM": "$t(index.{property}) phải là một giá trị hợp lệ của enum"
+}

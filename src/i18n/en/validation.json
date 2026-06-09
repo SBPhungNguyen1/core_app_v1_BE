@@ -1,0 +1,19 @@
+{
+  "IS_BOOLEAN": "$t(index.{property}) must be a boolean",
+  "IS_EMAIL": "$t(index.{property}) must be an email",
+  "IS_IN": "$t(index.{property}) must be one of: {constraints.0}",
+  "IS_INT": "$t(index.{property}) must be an integer",
+  "IS_NOT_EMPTY": "$t(index.{property}) should not be empty",
+  "IS_NUMBER": "$t(index.{property}) must be a number",
+  "IS_STRING": "$t(index.{property}) must be a string",
+  "IS_UUID": "$t(index.{property}) must be a UUID",
+  "IS_DATE_STRING": "$t(index.{property}) must be a valid date string",
+  "IS_DATE_FORMAT": "$t(index.{property}) must match date format {constraints.0}",
+  "MAX_LENGTH": "$t(index.{property}) must be shorter than or equal to {constraints.0} characters",
+  "MIN_LENGTH": "$t(index.{property}) must be longer than or equal to {constraints.0} characters",
+  "MIN": "$t(index.{property}) must be greater than or equal to {constraints.0}",
+  "MAX": "$t(index.{property}) must be less than or equal to {constraints.0}",
+  "IS_ARRAY": "$t(index.{property}) must be an array",
+  "COMPARE_FIELD": "$t(index.{property}) must match $t(index.{constraints.0})",
+  "IS_ENUM": "$t(index.{property}) must be a valid enum value"
+}
