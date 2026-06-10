@@ -1,7 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { ValidateIf } from 'class-validator';
 import { BaseListDto } from 'src/common/base/dto/base-list.dto';
-import { IsOptional, IsString, IsUUID } from 'src/common/validations';
+import {
+  IsOptional,
+  IsString,
+  IsUUID,
+  ValidateIfNotEmpty,
+} from 'src/common/validations';
 
 export class UserLogListDto extends BaseListDto {
   @ApiProperty({ example: '' })
@@ -29,9 +33,7 @@ export class UserLogListDto extends BaseListDto {
     example: '',
   })
   @ApiPropertyOptional()
-  @ValidateIf(
-    (o: { user_id?: string }) => o.user_id !== '' && o.user_id !== undefined,
-  )
+  @ValidateIfNotEmpty()
   @IsOptional()
   @IsUUID()
   user_id?: string;

@@ -1,6 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ValidateIf } from 'class-validator';
 import {
   CompareField,
   IsEmail,
@@ -11,6 +10,7 @@ import {
   IsUUID,
   MaxLength,
   MinLength,
+  ValidateIfNotEmpty,
 } from 'src/common/validations';
 
 export class UserCreateDto {
@@ -39,9 +39,7 @@ export class UserCreateDto {
   status!: number;
 
   @ApiProperty({ example: '' })
-  @ValidateIf(
-    (o: { role_id?: string }) => o.role_id !== '' && o.role_id !== undefined,
-  )
+  @ValidateIfNotEmpty()
   @IsUUID()
   role_id!: string;
 

@@ -1,19 +1,16 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { ValidateIf } from 'class-validator';
 import {
   IsOptional,
   IsString,
   IsUUID,
   MaxLength,
+  ValidateIfNotEmpty,
 } from 'src/common/validations';
 
 export class NodeCopyDto {
   @ApiProperty({ example: '' })
   @ApiPropertyOptional()
-  @ValidateIf(
-    (o: { parent_id?: string }) =>
-      o.parent_id !== undefined && o.parent_id !== '' && o.parent_id !== null,
-  )
+  @ValidateIfNotEmpty()
   @IsOptional()
   @IsUUID('4')
   parent_id?: string;
