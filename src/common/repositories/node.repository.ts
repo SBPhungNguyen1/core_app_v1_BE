@@ -1,11 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { BaseRepository } from '../base/base.repository';
-import { CitizenEntity } from '../entities/citizen.entity';
+import { NodeEntity } from '../entities/node.entity';
 
 @Injectable()
-export class CitizenRepository extends BaseRepository<CitizenEntity> {
+export class NodeRepository extends BaseRepository<NodeEntity> {
   constructor(dataSource: DataSource) {
-    super(CitizenEntity, dataSource);
+    super(NodeEntity, dataSource);
   }
 }

@@ -69,5 +69,7 @@
   "reason": "Lý do",
   "spouse_full_name": "Tên đầy đủ của vợ/chồng",
   "spouse_birth_year": "Năm sinh của vợ/chồng",
-  "spouse_occupation": "Nghề nghiệp vợ chồng"
+  "spouse_occupation": "Nghề nghiệp vợ chồng",
+  "minio_config": "Cấu hình minio",
+  "storage_provider": "Nhà cung cấp lưu trữ"
 }

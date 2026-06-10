@@ -15,6 +15,7 @@ import {
   IsArray as ClassIsArray,
   registerDecorator,
   IsEnum as ClassIsEnum,
+  ValidateIf as ClassValidateIf,
 } from 'class-validator';
 import dayjs from 'dayjs';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
@@ -121,6 +122,12 @@ export const IsArray = (validationOptions?: ValidationOptions) =>
 
 export const IsEnum = (entity: object, validationOptions?: ValidationOptions) =>
   ClassIsEnum(entity, withI18nMessage('validation.IS_ENUM', validationOptions));
+
+export const ValidateIfNotEmpty = (validationOptions?: ValidationOptions) =>
+  ClassValidateIf(
+    (o) => o !== undefined && o !== '' && o !== null,
+    withI18nMessage('validation.IS_NOT_EMPTY', validationOptions),
+  );
 
 export const IsDateFormat =
   (format: string, validationOptions?: ValidationOptions): PropertyDecorator =>

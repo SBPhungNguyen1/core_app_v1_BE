@@ -30,6 +30,8 @@ import { MailerModule } from '@nestjs-modules/mailer';
 import { HandlebarsAdapter } from '@nestjs-modules/mailer/adapters/handlebars.adapter';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TaskModule } from './tasks/task.module';
+import { StorageProviderModule } from './modules/storage-provider/storage-provider.module';
+import { NodeModule } from './modules/node/node.module';
 
 @Module({
   imports: [
@@ -112,6 +114,8 @@ import { TaskModule } from './tasks/task.module';
     UploadModule,
     SettingModule,
     ConsumerModule,
+    StorageProviderModule,
+    NodeModule,
   ],
   controllers: [AppController],
   providers: [

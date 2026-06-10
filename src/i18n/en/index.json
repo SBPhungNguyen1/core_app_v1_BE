@@ -69,5 +69,7 @@
   "reason": "Reason",
   "spouse_full_name": "Spouse full name",
   "spouse_birth_year": "Spouse birth year",
-  "spouse_occupation": "Spouse occupation"
+  "spouse_occupation": "Spouse occupation",
+  "minio_config": "Minio config",
+  "storage_provider": "Storage provider"
 }
