@@ -232,7 +232,13 @@ describe('NodeService', () => {
     );
 
     const result = await service.list(
-      { page: 1, limit: 10, sort_by: 'created_at', sort_order: 'DESC' },
+      {
+        page: 1,
+        limit: 10,
+        sort_by: 'created_at',
+        sort_order: 'DESC',
+        storage_provider_id: provider.id,
+      },
       user as never,
     );
 
@@ -253,10 +259,22 @@ describe('NodeService', () => {
     nodeRepo.getBuilder.mockReturnValueOnce(builder);
 
     await service.list(
-      { page: 1, limit: 10, sort_by: 'created_at', sort_order: 'DESC' },
+      {
+        page: 1,
+        limit: 10,
+        sort_by: 'created_at',
+        sort_order: 'DESC',
+        storage_provider_id: provider.id,
+      },
       user as never,
     );
 
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      'storage_provider.id = :storage_provider_id',
+      {
+        storage_provider_id: provider.id,
+      },
+    );
     expect(builder.andWhere).toHaveBeenCalledWith('node.parent_id IS NULL');
     expect(builder.andWhere).not.toHaveBeenCalledWith(
       'parent.id = :parent_id',
@@ -275,10 +293,17 @@ describe('NodeService', () => {
         sort_by: 'created_at',
         sort_order: 'DESC',
         parent_id: 'parent-1',
+        storage_provider_id: provider.id,
       },
       user as never,
     );
 
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      'storage_provider.id = :storage_provider_id',
+      {
+        storage_provider_id: provider.id,
+      },
+    );
     expect(builder.andWhere).toHaveBeenCalledWith('parent.id = :parent_id', {
       parent_id: 'parent-1',
     });
@@ -551,6 +576,96 @@ describe('NodeService', () => {
     });
   });
 
+  it('rolls provider folder move back when descendant DB save fails', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      name: 'Documents',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      parent: null,
+    };
+    const targetParent = {
+      id: 'node-3',
+      type: 'folder',
+      name: 'Archive',
+      path: 'node_3',
+      depth: 0,
+      storage_key: 'Archive/',
+      storage_provider: provider,
+    };
+    const child = {
+      id: 'node-2',
+      type: 'file',
+      path: 'node_1.node_2',
+      depth: 1,
+      storage_key: 'Documents/hello.txt',
+      storage_provider: provider,
+    };
+    nodeRepo.findOne
+      .mockResolvedValueOnce(folder)
+      .mockResolvedValueOnce(targetParent);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+    nodeRepo.createQueryBuilder.mockReturnValueOnce(
+      createBuilder({ many: [child] }),
+    );
+    storageClient.moveNode
+      .mockResolvedValueOnce({
+        key: 'Archive/Documents/',
+        name: 'Documents',
+        type: 'folder',
+      })
+      .mockResolvedValueOnce({
+        key: 'Documents/',
+        name: 'Documents',
+        type: 'folder',
+      });
+    nodeRepo.save
+      .mockResolvedValueOnce(folder)
+      .mockRejectedValueOnce(new Error('descendants failed'));
+
+    await expect(
+      service.move('node-1', { parent_id: 'node-3' }, user as never),
+    ).rejects.toThrow('descendants failed');
+    expect(storageClient.moveNode).toHaveBeenNthCalledWith(2, {
+      key: 'Archive/Documents/',
+      name: 'Documents',
+      type: 'folder',
+      destinationParentKey: undefined,
+    });
+  });
+
+  it('rejects moving a node to a parent in another provider', async () => {
+    const otherProvider = { ...provider, id: 'provider-2' };
+    const file = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'hello.txt',
+      storage_provider: provider,
+      parent: null,
+    };
+    const targetParent = {
+      id: 'node-3',
+      type: 'folder',
+      name: 'Other',
+      path: 'node_3',
+      depth: 0,
+      storage_key: 'Other/',
+      storage_provider: otherProvider,
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(file).mockResolvedValueOnce(targetParent);
+
+    await expect(
+      service.move('node-1', { parent_id: 'node-3' }, user as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(storageClient.moveNode).not.toHaveBeenCalled();
+  });
+
   it('rejects moving a folder into itself', async () => {
     const folder = {
       id: 'node-1',
@@ -686,6 +801,101 @@ describe('NodeService', () => {
     expect(storageClient.deleteNode).toHaveBeenCalledWith('Documents Copy/');
   });
 
+  it('removes copied storage nodes when a later child copy fails', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      name: 'Documents',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      parent: null,
+    };
+    const firstChild = {
+      id: 'node-2',
+      type: 'file',
+      name: 'a.txt',
+      path: 'node_1.node_2',
+      depth: 1,
+      storage_key: 'Documents/a.txt',
+      storage_provider: provider,
+      parent: folder,
+      mime_type: 'text/plain',
+      size: 1,
+    };
+    const secondChild = {
+      id: 'node-3',
+      type: 'file',
+      name: 'b.txt',
+      path: 'node_1.node_3',
+      depth: 1,
+      storage_key: 'Documents/b.txt',
+      storage_provider: provider,
+      parent: folder,
+      mime_type: 'text/plain',
+      size: 1,
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(folder);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+    nodeRepo.find.mockResolvedValueOnce([firstChild, secondChild]);
+    storageClient.copyNode
+      .mockResolvedValueOnce({
+        key: 'Documents Copy/',
+        name: 'Documents Copy',
+        type: 'folder',
+        size: 0,
+      })
+      .mockResolvedValueOnce({
+        key: 'Documents Copy/a.txt',
+        name: 'a.txt',
+        type: 'file',
+        size: 1,
+      })
+      .mockRejectedValueOnce(new Error('copy child failed'));
+
+    await expect(
+      service.copy('node-1', { name: 'Documents Copy' }, user as never),
+    ).rejects.toThrow('copy child failed');
+    expect(storageClient.deleteNode).toHaveBeenNthCalledWith(
+      1,
+      'Documents Copy/a.txt',
+    );
+    expect(storageClient.deleteNode).toHaveBeenNthCalledWith(
+      2,
+      'Documents Copy/',
+    );
+  });
+
+  it('rejects copying a node to a parent in another provider', async () => {
+    const otherProvider = { ...provider, id: 'provider-2' };
+    const file = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'hello.txt',
+      storage_provider: provider,
+      parent: null,
+    };
+    const targetParent = {
+      id: 'node-3',
+      type: 'folder',
+      name: 'Other',
+      path: 'node_3',
+      depth: 0,
+      storage_key: 'Other/',
+      storage_provider: otherProvider,
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(file).mockResolvedValueOnce(targetParent);
+
+    await expect(
+      service.copy('node-1', { parent_id: 'node-3' }, user as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(storageClient.copyNode).not.toHaveBeenCalled();
+  });
+
   it('renames a file and rolls provider changes back when DB save fails', async () => {
     const file = {
       id: 'node-1',
@@ -719,6 +929,56 @@ describe('NodeService', () => {
       key: 'renamed.txt',
       name: 'hello.txt',
       type: 'file',
+      destinationParentKey: undefined,
+    });
+  });
+
+  it('rolls provider folder rename back when descendant DB save fails', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      name: 'Documents',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      parent: null,
+    };
+    const child = {
+      id: 'node-2',
+      type: 'file',
+      path: 'node_1.node_2',
+      depth: 1,
+      storage_key: 'Documents/hello.txt',
+      storage_provider: provider,
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(folder);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+    nodeRepo.createQueryBuilder.mockReturnValueOnce(
+      createBuilder({ many: [child] }),
+    );
+    storageClient.moveNode
+      .mockResolvedValueOnce({
+        key: 'Renamed/',
+        name: 'Renamed',
+        type: 'folder',
+      })
+      .mockResolvedValueOnce({
+        key: 'Documents/',
+        name: 'Documents',
+        type: 'folder',
+      });
+    nodeRepo.save
+      .mockResolvedValueOnce(folder)
+      .mockRejectedValueOnce(new Error('descendants failed'));
+
+    await expect(
+      service.rename('node-1', { name: 'Renamed' }, user as never),
+    ).rejects.toThrow('descendants failed');
+    expect(storageClient.moveNode).toHaveBeenNthCalledWith(2, {
+      key: 'Renamed/',
+      name: 'Documents',
+      type: 'folder',
       destinationParentKey: undefined,
     });
   });
@@ -759,6 +1019,25 @@ describe('NodeService', () => {
     expect(nodeRepo.delete).not.toHaveBeenCalled();
   });
 
+  it('permanently deletes DB records when cleanup provider reports node is already missing', async () => {
+    const deletedFile = {
+      id: 'node-1',
+      type: 'file',
+      storage_key: 'old.txt',
+      storage_provider: provider,
+      is_deleted: 1,
+      deleted_at: new Date('2026-05-10T00:00:00.000Z'),
+    };
+    nodeRepo.find.mockResolvedValueOnce([deletedFile]);
+    storageClient.deleteNode.mockRejectedValueOnce(
+      Object.assign(new Error('object not found'), { status: 404 }),
+    );
+
+    await service.cleanDeletedNodes();
+
+    expect(nodeRepo.delete).toHaveBeenCalledWith(['node-1']);
+  });
+
   it('does not permanently delete a cleanup subtree when child provider delete fails', async () => {
     const parent = {
       id: 'node-1',
@@ -783,6 +1062,44 @@ describe('NodeService', () => {
     nodeRepo.find.mockResolvedValueOnce([parent, child]);
     storageClient.deleteNode.mockImplementation(async (key: string) => {
       if (key === 'Documents/hello.txt') {
+        throw new Error('provider failed');
+      }
+    });
+
+    await service.cleanDeletedNodes();
+
+    expect(storageClient.deleteNode).toHaveBeenNthCalledWith(
+      1,
+      'Documents/hello.txt',
+    );
+    expect(storageClient.deleteNode).toHaveBeenNthCalledWith(2, 'Documents/');
+    expect(nodeRepo.delete).not.toHaveBeenCalled();
+  });
+
+  it('does not permanently delete a cleanup subtree when parent provider delete fails', async () => {
+    const parent = {
+      id: 'node-1',
+      type: 'folder',
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_at: new Date('2026-05-10T00:00:00.000Z'),
+    };
+    const child = {
+      id: 'node-2',
+      type: 'file',
+      storage_key: 'Documents/hello.txt',
+      storage_provider: provider,
+      path: 'node_1.node_2',
+      depth: 1,
+      is_deleted: 1,
+      deleted_at: new Date('2026-05-10T00:00:00.000Z'),
+    };
+    nodeRepo.find.mockResolvedValueOnce([parent, child]);
+    storageClient.deleteNode.mockImplementation(async (key: string) => {
+      if (key === 'Documents/') {
         throw new Error('provider failed');
       }
     });

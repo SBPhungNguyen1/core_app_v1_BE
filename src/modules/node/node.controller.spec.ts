@@ -40,6 +40,7 @@ describe('NodeController', () => {
       limit: 10,
       sort_by: 'created_at',
       sort_order: 'DESC',
+      storage_provider_id: 'provider-1',
     };
 
     const result = await controller.list(
@@ -61,6 +62,7 @@ describe('NodeController', () => {
       sort_by: 'created_at',
       sort_order: 'DESC',
       parent_id: 'parent-1',
+      storage_provider_id: 'provider-1',
     };
 
     await controller.list(query as never, { id: 'user-1' } as never);

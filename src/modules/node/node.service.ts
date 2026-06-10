@@ -414,6 +414,12 @@ export class NodeService {
           );
           await storageClient.deleteNode(item.storage_key);
         } catch (error) {
+          if (this.isStorageNotFoundError(error)) {
+            this.logger.warn(
+              `Storage node with key ${item.storage_key} was already deleted.`,
+            );
+            continue;
+          }
           failedItems.push(item);
           this.logger.error(
             `Failed to delete storage node with key ${item.storage_key}:`,
@@ -687,6 +693,34 @@ export class NodeService {
     } catch (error) {
       this.logger.error(`Failed to rollback storage node ${key}:`, error);
     }
+  }
+
+  private isStorageNotFoundError(error: unknown) {
+    const details = error as {
+      code?: unknown;
+      message?: unknown;
+      status?: unknown;
+      statusCode?: unknown;
+    };
+    const status = Number(details?.status ?? details?.statusCode);
+    if (status === 404) {
+      return true;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-base-to-string
+    const code = String(details?.code ?? '').toLowerCase();
+    if (
+      ['nosuchkey', 'notfound', 'not_found', 'enoent'].includes(code) ||
+      code.includes('notfound')
+    ) {
+      return true;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-base-to-string
+    const message = String(details?.message ?? '').toLowerCase();
+    return (
+      message.includes('not found') ||
+      message.includes('no such key') ||
+      message.includes('does not exist')
+    );
   }
 
   private async rollbackStorageMoveQuietly(

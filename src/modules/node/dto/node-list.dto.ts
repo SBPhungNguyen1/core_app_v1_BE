@@ -3,6 +3,7 @@ import { BaseListDto } from 'src/common/base/dto/base-list.dto';
 import type { NodeType } from 'src/common/entities/node.entity';
 import {
   IsIn,
+  IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
@@ -18,6 +19,7 @@ export class NodeListDto extends BaseListDto {
   parent_id?: string;
 
   @ApiProperty({ example: '' })
+  @IsNotEmpty()
   @IsUUID('4')
   storage_provider_id!: string;
 

@@ -27,7 +27,7 @@ Both providers implement `StorageClient`:
 
 `src/modules/node` exposes authenticated file/folder management APIs:
 
-- `GET /nodes` lists non-deleted nodes for the current user. Without `parent_id`, it returns root nodes only. With `parent_id`, it returns only direct children of that parent, not deeper descendants. Filters: `storage_provider_id`, `type`, `name`, plus paging/sort.
+- `GET /nodes` lists non-deleted nodes for the current user in the required `storage_provider_id`. Without `parent_id`, it returns root nodes only. With `parent_id`, it returns only direct children of that parent, not deeper descendants. Optional filters: `type`, `name`, plus paging/sort.
 - `GET /node/:id/detail` returns one non-deleted node owned by the current user.
 - `POST /node/folder` creates a folder.
 - `POST /node/file` uploads multipart field `file_upload`.
@@ -41,7 +41,7 @@ Node operations generally scope data by `created_by` and `is_deleted = 0`. If `p
 
 Node responses include only `id`, `name`, and `type` for nested `parent` and `storage_provider` objects.
 
-Delete only updates DB soft-delete fields (`is_deleted`, `deleted_by`, `deleted_at`) on the selected node and descendants. It does not delete storage objects immediately. `NodeTaskService` runs a daily cleanup job that permanently deletes provider objects and DB rows only after `deleted_at` is at least 30 days old. Cleanup processes deeper nodes before parents; if provider deletion fails for any node, that node plus related ancestors/descendants in the same cleanup batch are kept in DB so a later cleanup can retry the subtree. Successful cleanup rows are permanently deleted from deepest depth to root depth.
+Delete only updates DB soft-delete fields (`is_deleted`, `deleted_by`, `deleted_at`) on the selected node and descendants. It does not delete storage objects immediately. `NodeTaskService` runs a daily cleanup job that permanently deletes provider objects and DB rows only after `deleted_at` is at least 30 days old. Cleanup processes deeper nodes before parents; if provider deletion fails for any node, that node plus related ancestors/descendants in the same cleanup batch are kept in DB so a later cleanup can retry the subtree. Provider "not found" responses are treated as already deleted, so the matching DB rows can still be permanently removed. Successful cleanup rows are permanently deleted from deepest depth to root depth.
 
 Create/upload/copy write the provider object first and then save node rows inside a DB transaction; if DB persistence fails, created provider objects are removed on a best-effort basis. Move/rename write the provider move first and then save node rows in a DB transaction; if DB persistence fails, the provider move is rolled back best-effort.
 
