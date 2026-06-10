@@ -39,6 +39,7 @@ import { NodeTrashActionDto } from './dto/node-trash-action.dto';
 import { NodeTrashListDto } from './dto/node-trash-list.dto';
 import { NodeUploadDto } from './dto/node-upload.dto';
 import { NodeService } from './node.service';
+import { NodeInfoDto } from './dto/node-info.dto';
 
 @Controller('nodes')
 @ApiTags('Nodes')
@@ -46,7 +47,17 @@ import { NodeService } from './node.service';
 export class NodeController {
   constructor(private readonly nodeService: NodeService) {}
 
+  @Get('info')
+  @ApiOperation({ summary: 'Get storage information and root node' })
+  async storageInfo(
+    @Query() data: NodeInfoDto,
+    @CurrentUser() user: UserEntity,
+  ) {
+    return await this.nodeService.storageInfo(data, user);
+  }
+
   @Get()
+  @ApiOperation({ summary: 'List nodes' })
   async list(@Query() data: NodeListDto, @CurrentUser() user: UserEntity) {
     const listData = this.normalizeListQuery(data);
     const result = await this.nodeService.list(listData, user);
@@ -58,6 +69,7 @@ export class NodeController {
   }
 
   @Get('trash')
+  @ApiOperation({ summary: 'List trashed nodes' })
   async trashList(
     @Query() data: NodeTrashListDto,
     @CurrentUser() user: UserEntity,
@@ -71,6 +83,7 @@ export class NodeController {
   }
 
   @Post('trash/restore')
+  @ApiOperation({ summary: 'Restore trashed nodes' })
   async restoreTrash(
     @Body() data: NodeTrashActionDto,
     @CurrentUser() user: UserEntity,
@@ -79,6 +92,7 @@ export class NodeController {
   }
 
   @Delete('trash/permanent')
+  @ApiOperation({ summary: 'Permanently delete trashed nodes' })
   async permanentDeleteTrash(
     @Body() data: NodeTrashActionDto,
     @CurrentUser() user: UserEntity,
@@ -87,6 +101,7 @@ export class NodeController {
   }
 
   @Delete('trash/empty')
+  @ApiOperation({ summary: 'Empty trash' })
   async emptyTrash(
     @Query() data: NodeEmptyTrashDto,
     @CurrentUser() user: UserEntity,
@@ -95,6 +110,7 @@ export class NodeController {
   }
 
   @Get(':id/detail')
+  @ApiOperation({ summary: 'Get node detail' })
   async detail(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @CurrentUser() user: UserEntity,
@@ -103,6 +119,7 @@ export class NodeController {
   }
 
   @Post('folder')
+  @ApiOperation({ summary: 'Create a new folder' })
   async createFolder(
     @Body() data: NodeCreateFolderDto,
     @CurrentUser() user: UserEntity,
@@ -151,6 +168,7 @@ export class NodeController {
   }
 
   @Get(':id/download')
+  @ApiOperation({ summary: 'Download node file' })
   @SkipResponseTransform()
   async download(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -166,11 +184,13 @@ export class NodeController {
   }
 
   @Delete()
+  @ApiOperation({ summary: 'Delete nodes' })
   async delete(@Body() data: NodeDeleteDto, @CurrentUser() user: UserEntity) {
     await this.nodeService.delete(data.ids, user);
   }
 
   @Put(':id/move')
+  @ApiOperation({ summary: 'Move node' })
   async move(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() data: NodeMoveDto,
@@ -180,6 +200,7 @@ export class NodeController {
   }
 
   @Post(':id/copy')
+  @ApiOperation({ summary: 'Copy node' })
   async copy(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() data: NodeCopyDto,
@@ -189,6 +210,7 @@ export class NodeController {
   }
 
   @Put(':id/rename')
+  @ApiOperation({ summary: 'Rename node' })
   async rename(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() data: NodeRenameDto,

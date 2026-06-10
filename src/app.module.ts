@@ -32,6 +32,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { TaskModule } from './tasks/task.module';
 import { StorageProviderModule } from './modules/storage-provider/storage-provider.module';
 import { NodeModule } from './modules/node/node.module';
+import { NodeShareModule } from './modules/node-share/node-share.module';
 
 @Module({
   imports: [
@@ -116,6 +117,7 @@ import { NodeModule } from './modules/node/node.module';
     ConsumerModule,
     StorageProviderModule,
     NodeModule,
+    NodeShareModule,
   ],
   controllers: [AppController],
   providers: [

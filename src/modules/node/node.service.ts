@@ -23,6 +23,7 @@ import { NodeCopyDto } from './dto/node-copy.dto';
 import { NodeRenameDto } from './dto/node-rename.dto';
 import { NodeTrashListDto } from './dto/node-trash-list.dto';
 import { NodeEmptyTrashDto } from './dto/node-empty-trash.dto';
+import { NodeInfoDto } from './dto/node-info.dto';
 
 @Injectable()
 export class NodeService {
@@ -33,6 +34,47 @@ export class NodeService {
   ) {}
 
   private readonly logger = new Logger(NodeService.name);
+
+  async storageInfo(data: NodeInfoDto, user: UserEntity) {
+    const target = await this.resolveTargetFolder(
+      data.parent_id,
+      data.storage_provider_id,
+      user,
+    );
+
+    const builder = this.nodeRepo
+      .getBuilder('node')
+      .leftJoin('node.storage_provider', 'storage_provider')
+      .where('node.created_by = :created_by', { created_by: user.id })
+      .andWhere('node.is_deleted = 0')
+      .andWhere('storage_provider.id = :storage_provider_id', {
+        storage_provider_id: target.provider.id,
+      });
+
+    if (target.parent) {
+      builder
+        .andWhere('node.path <@ :parent_path', {
+          parent_path: target.parent.path,
+        })
+        .andWhere('node.id != :parent_id', { parent_id: target.parent.id });
+    }
+
+    const result = await builder
+      .select('COALESCE(SUM(node.size), 0)', 'size')
+      .addSelect("COUNT(*) FILTER (WHERE node.type = 'file')", 'total_file')
+      .addSelect("COUNT(*) FILTER (WHERE node.type = 'folder')", 'total_folder')
+      .getRawOne<{
+        size: string | number;
+        total_file: string | number;
+        total_folder: string | number;
+      }>();
+
+    return {
+      size: Number(result?.size ?? 0),
+      total_file: Number(result?.total_file ?? 0),
+      total_folder: Number(result?.total_folder ?? 0),
+    };
+  }
 
   async list(data: NodeListDto, user: UserEntity) {
     const builder = this.nodeRepo
