@@ -190,6 +190,120 @@ describe('NodeService', () => {
     expect(item.path).toBe('node_1');
   });
 
+  it('limits parent and storage provider fields in list results', async () => {
+    const parent = {
+      id: 'parent-1',
+      name: 'Parent',
+      type: 'folder',
+      storage_key: 'Parent/',
+      storage_provider: provider,
+    };
+    const item = {
+      id: 'node-1',
+      name: 'Documents',
+      type: 'folder',
+      parent,
+      storage_provider: {
+        ...provider,
+        name: 'MinIO Storage',
+        config: { secret_key: 'secret' },
+        status: 1,
+      },
+    };
+    nodeRepo.getBuilder.mockReturnValueOnce(
+      createBuilder({ manyAndCount: [[item], 1] }),
+    );
+
+    const result = await service.list(
+      { page: 1, limit: 10, sort_by: 'created_at', sort_order: 'DESC' },
+      user as never,
+    );
+
+    expect(result.items[0].parent).toEqual({
+      id: 'parent-1',
+      name: 'Parent',
+      type: 'folder',
+    });
+    expect(result.items[0].storage_provider).toEqual({
+      id: 'provider-1',
+      name: 'MinIO Storage',
+      type: StorageProviderType.MINIO,
+    });
+  });
+
+  it('lists root nodes when parent_id is not provided', async () => {
+    const builder = createBuilder({ manyAndCount: [[], 0] });
+    nodeRepo.getBuilder.mockReturnValueOnce(builder);
+
+    await service.list(
+      { page: 1, limit: 10, sort_by: 'created_at', sort_order: 'DESC' },
+      user as never,
+    );
+
+    expect(builder.andWhere).toHaveBeenCalledWith('node.parent_id IS NULL');
+    expect(builder.andWhere).not.toHaveBeenCalledWith(
+      'parent.id = :parent_id',
+      expect.anything(),
+    );
+  });
+
+  it('lists only direct children when parent_id is provided', async () => {
+    const builder = createBuilder({ manyAndCount: [[], 0] });
+    nodeRepo.getBuilder.mockReturnValueOnce(builder);
+
+    await service.list(
+      {
+        page: 1,
+        limit: 10,
+        sort_by: 'created_at',
+        sort_order: 'DESC',
+        parent_id: 'parent-1',
+      },
+      user as never,
+    );
+
+    expect(builder.andWhere).toHaveBeenCalledWith('parent.id = :parent_id', {
+      parent_id: 'parent-1',
+    });
+    expect(builder.andWhere).not.toHaveBeenCalledWith(
+      'node.path <@ :parent_path',
+      expect.anything(),
+    );
+  });
+
+  it('limits parent and storage provider fields in detail results', async () => {
+    nodeRepo.findOne.mockResolvedValue({
+      id: 'node-1',
+      name: 'hello.txt',
+      type: 'file',
+      parent: {
+        id: 'parent-1',
+        name: 'Parent',
+        type: 'folder',
+        storage_key: 'Parent/',
+      },
+      storage_provider: {
+        ...provider,
+        name: 'MinIO Storage',
+        config: { secret_key: 'secret' },
+        status: 1,
+      },
+    });
+
+    const result = await service.detail('node-1', user as never);
+
+    expect(result.parent).toEqual({
+      id: 'parent-1',
+      name: 'Parent',
+      type: 'folder',
+    });
+    expect(result.storage_provider).toEqual({
+      id: 'provider-1',
+      name: 'MinIO Storage',
+      type: StorageProviderType.MINIO,
+    });
+  });
+
   it('uploads a file into the default provider', async () => {
     const item = await service.uploadFile(
       {},

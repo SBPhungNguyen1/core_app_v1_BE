@@ -5,7 +5,7 @@ import { StorageProviderListDto } from './dto/storage-provider-list.dto';
 import { CurrentUser } from 'src/common/decorators/current-user.decorator';
 import { UserEntity } from 'src/common/entities/user.entity';
 
-@Controller('storage-provider')
+@Controller('storage-providers')
 @ApiTags('Storage Providers')
 @ApiBearerAuth()
 export class StorageProviderController {

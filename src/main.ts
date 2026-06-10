@@ -28,6 +28,8 @@ async function bootstrap() {
     .addTag('Upload')
     .addTag('Settings')
     .addTag('User Logs')
+    .addTag('Storage Providers')
+    .addTag('Nodes')
     .addBearerAuth()
     .build();
   const documentFactory = () => SwaggerModule.createDocument(app, config);

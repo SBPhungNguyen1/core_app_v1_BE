@@ -27,7 +27,7 @@ Both providers implement `StorageClient`:
 
 `src/modules/node` exposes authenticated file/folder management APIs:
 
-- `GET /node` lists non-deleted nodes for the current user. Filters: `parent_id`, `storage_provider_id`, `type`, `name`, plus paging/sort.
+- `GET /nodes` lists non-deleted nodes for the current user. Without `parent_id`, it returns root nodes only. With `parent_id`, it returns only direct children of that parent, not deeper descendants. Filters: `storage_provider_id`, `type`, `name`, plus paging/sort.
 - `GET /node/:id/detail` returns one non-deleted node owned by the current user.
 - `POST /node/folder` creates a folder.
 - `POST /node/file` uploads multipart field `file_upload`.
@@ -39,9 +39,14 @@ Both providers implement `StorageClient`:
 
 Node operations always scope data by `created_by` and `is_deleted = 0`. If `parent_id` is provided, the child inherits its parent storage provider; otherwise `storage_provider_id` or the user's default provider is used. Duplicate names with the same type under the same parent/provider are rejected.
 
+Node responses include only `id`, `name`, and `type` for nested `parent` and `storage_provider` objects.
+
 Delete only updates DB soft-delete fields (`is_deleted`, `deleted_by`, `deleted_at`) on the selected node and descendants. It does not delete storage objects immediately; physical cleanup is expected to run later from a cron/scheduled job.
 
 `path` stores an `ltree` hierarchy built from sanitized node UUIDs, and `depth` is recalculated when moving/copying folder trees.
+`idx_nodes_path_gist` is a GiST index on `nodes.path` for `ltree` descendant/ancestor queries such as `path <@ parent_path` and `path @> child_path`.
+
+Run pending database migrations with `pnpm migration:run`. Revert the latest migration with `pnpm migration:revert`. Both scripts use `src/database/data-source.ts`, which loads database connection values from `.env`.
 
 ## Config
 
@@ -49,16 +54,18 @@ MinIO config fields:
 
 ```json
 {
-  "endpoint": "minio",
+  "endpoint": "https://minio.systems.vn",
   "port": 9000,
-  "useSsl": false,
+  "use_ssl": true,
   "region": "us-east-1",
-  "accessKey": "...",
-  "secretKey": "...",
-  "bucketName": "uhs",
+  "access_key": "...",
+  "secret_key": "...",
+  "bucket_name": "uhs",
   "prefix": "app"
 }
 ```
+
+`endpoint` may be a plain host (`minio`) or a URL (`https://minio.systems.vn`). URL endpoints are normalized before the MinIO SDK client is created, because the SDK expects `endPoint` to be only the host name and receives SSL/port as separate options.
 
 Google Drive config fields:
 

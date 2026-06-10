@@ -12,21 +12,18 @@ import {
 export class NodeListDto extends BaseListDto {
   @ApiProperty({ example: '' })
   @ApiPropertyOptional()
-  @ValidateIfNotEmpty()
+  @ValidateIfNotEmpty('parent_id')
   @IsOptional()
   @IsUUID('4')
   parent_id?: string;
 
   @ApiProperty({ example: '' })
-  @ApiPropertyOptional()
-  @ValidateIfNotEmpty()
-  @IsOptional()
   @IsUUID('4')
-  storage_provider_id?: string;
+  storage_provider_id!: string;
 
   @ApiProperty({ example: '', enum: ['folder', 'file'] })
   @ApiPropertyOptional()
-  @ValidateIfNotEmpty()
+  @ValidateIfNotEmpty('type')
   @IsOptional()
   @IsIn(['folder', 'file'])
   type?: NodeType;

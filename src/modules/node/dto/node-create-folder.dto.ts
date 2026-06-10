@@ -17,14 +17,14 @@ export class NodeCreateFolderDto {
 
   @ApiProperty({ example: '' })
   @ApiPropertyOptional()
-  @ValidateIfNotEmpty()
+  @ValidateIfNotEmpty('parent_id')
   @IsOptional()
   @IsUUID('4')
   parent_id?: string;
 
   @ApiProperty({ example: '' })
   @ApiPropertyOptional()
-  @ValidateIfNotEmpty()
+  @ValidateIfNotEmpty('storage_provider_id')
   @IsOptional()
   @IsUUID('4')
   storage_provider_id?: string;

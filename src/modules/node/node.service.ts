@@ -66,11 +66,15 @@ export class NodeService {
       `node.${sortBy}`,
       data.sort_order,
     );
-    return { ...result };
+    return {
+      ...result,
+      items: result.items.map((item) => this.toNodeResponse(item)),
+    };
   }
 
   async detail(id: string, user: UserEntity) {
-    return this.findActiveNode(id, user);
+    const item = await this.findActiveNode(id, user);
+    return this.toNodeResponse(item);
   }
 
   async createFolder(data: NodeCreateFolderDto, user: UserEntity) {
@@ -116,7 +120,7 @@ export class NodeService {
     await this.nodeRepo.save(item);
     item.path = this.buildNodePath(item, target.parent);
     await this.nodeRepo.save(item);
-    return item;
+    return this.toNodeResponse(item);
   }
 
   async uploadFile(
@@ -169,7 +173,7 @@ export class NodeService {
     await this.nodeRepo.save(item);
     item.path = this.buildNodePath(item, target.parent);
     await this.nodeRepo.save(item);
-    return item;
+    return this.toNodeResponse(item);
   }
 
   async download(id: string, user: UserEntity) {
@@ -181,7 +185,7 @@ export class NodeService {
       item.storage_provider,
     );
     return {
-      node: item,
+      node: this.toNodeResponse(item),
       stream: await storageClient.getFileStream(item.storage_key),
     };
   }
@@ -252,7 +256,7 @@ export class NodeService {
     item.updated_by = user.id;
     await this.nodeRepo.save(item);
     await this.updateDescendantsAfterMove(item, oldPath, oldKey, user);
-    return item;
+    return this.toNodeResponse(item);
   }
 
   async copy(id: string, data: NodeCopyDto, user: UserEntity) {
@@ -272,13 +276,14 @@ export class NodeService {
     );
 
     const storageClient = await this.getStorageClientByProvider(provider);
-    return this.copyNodeRecursive(
+    const copied = await this.copyNodeRecursive(
       item,
       name,
       targetParent,
       storageClient,
       user,
     );
+    return this.toNodeResponse(copied);
   }
 
   async rename(id: string, data: NodeRenameDto, user: UserEntity) {
@@ -313,7 +318,7 @@ export class NodeService {
     item.updated_by = user.id;
     await this.nodeRepo.save(item);
     await this.updateDescendantsAfterMove(item, oldPath, oldKey, user);
-    return item;
+    return this.toNodeResponse(item);
   }
 
   async getStorageClient(storageProviderId: string, user: UserEntity) {
@@ -625,6 +630,27 @@ export class NodeService {
 
   private uniqueNodes(items: NodeEntity[]) {
     return Array.from(new Map(items.map((item) => [item.id, item])).values());
+  }
+
+  private toNodeResponse(item: NodeEntity) {
+    return {
+      ...item,
+      parent: this.toNodeRelationResponse(item.parent),
+      storage_provider: this.toNodeRelationResponse(item.storage_provider),
+    };
+  }
+
+  private toNodeRelationResponse(
+    item: NodeEntity | StorageProviderEntity | null,
+  ) {
+    if (!item) {
+      return null;
+    }
+    return {
+      id: item.id,
+      name: item.name,
+      type: item.type,
+    };
   }
 
   private getSafeSortBy(sortBy: string) {

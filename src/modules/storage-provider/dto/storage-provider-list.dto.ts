@@ -9,7 +9,7 @@ export class StorageProviderListDto extends BaseListDto {
     enum: Object.values(StorageProviderType),
   })
   @ApiPropertyOptional()
-  @ValidateIfNotEmpty()
+  @ValidateIfNotEmpty('type')
   @IsOptional()
   @IsIn(Object.values(StorageProviderType))
   type?: StorageProviderType;

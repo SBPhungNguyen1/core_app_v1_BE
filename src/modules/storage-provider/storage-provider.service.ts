@@ -32,7 +32,7 @@ export class StorageProviderService {
     const dbConfig = item.config as ConfigMinioType;
     return {
       endpoint: this.configService.get<string>('MINIO_ENDPOINT') || '',
-      port: this.configService.get<number>('MINIO_PORT') || 0,
+      port: this.configService.get<number>('MINIO_PORT') || undefined,
       use_ssl: this.configService.get<boolean>('MINIO_USE_SSL') || false,
       region: this.configService.get<string>('MINIO_REGION') || '',
       access_key: this.configService.get<string>('MINIO_ACCESS_KEY') || '',

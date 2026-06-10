@@ -34,13 +34,14 @@ export class MinioStorageClient implements StorageClient {
   private readonly prefix: string;
 
   constructor(config: MinioStorageConfig) {
+    const endpointConfig = normalizeMinioEndpointConfig(config);
     this.bucketName = config.bucket_name;
     this.region = config.region;
     this.prefix = normalizePrefix(config.prefix);
     this.client = new Minio.Client({
-      endPoint: config.endpoint,
-      port: config.port,
-      useSSL: config.use_ssl ?? false,
+      endPoint: endpointConfig.endpoint,
+      port: endpointConfig.port,
+      useSSL: endpointConfig.use_ssl,
       accessKey: config.access_key,
       secretKey: config.secret_key,
       region: config.region,
@@ -295,6 +296,28 @@ function normalizePrefix(prefix?: string): string {
     return '';
   }
   return ensureTrailingSlash(trimLeadingSlash(prefix));
+}
+
+function normalizeMinioEndpointConfig(config: MinioStorageConfig): {
+  endpoint: string;
+  port?: number;
+  use_ssl: boolean;
+} {
+  const endpoint = config.endpoint.trim();
+  if (!URL.canParse(endpoint)) {
+    return {
+      endpoint,
+      port: config.port || undefined,
+      use_ssl: config.use_ssl ?? false,
+    };
+  }
+
+  const url = new URL(endpoint);
+  return {
+    endpoint: url.hostname,
+    port: config.port || (url.port ? Number(url.port) : undefined),
+    use_ssl: url.protocol === 'https:' || (config.use_ssl ?? false),
+  };
 }
 
 function trimLeadingSlash(value: string): string {

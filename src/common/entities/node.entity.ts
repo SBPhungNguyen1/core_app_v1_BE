@@ -42,6 +42,7 @@ export class NodeEntity extends BaseEntity {
   storage_metadata!: StorageMetadata | null;
 
   @Column({ type: 'ltree', nullable: true })
+  @Index('idx_nodes_path_gist', { synchronize: false })
   path!: string | null;
 
   @Column({ type: 'int', default: 0 })
@@ -54,6 +55,7 @@ export class NodeEntity extends BaseEntity {
   is_root!: number;
 
   @Column({ type: 'smallint', default: 0 })
+  @Index('idx_nodes_is_deleted')
   is_deleted!: number;
 
   @Column({ type: 'uuid', nullable: true })

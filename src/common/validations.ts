@@ -123,9 +123,13 @@ export const IsArray = (validationOptions?: ValidationOptions) =>
 export const IsEnum = (entity: object, validationOptions?: ValidationOptions) =>
   ClassIsEnum(entity, withI18nMessage('validation.IS_ENUM', validationOptions));
 
-export const ValidateIfNotEmpty = (validationOptions?: ValidationOptions) =>
+export const ValidateIfNotEmpty = (
+  key: string,
+  validationOptions?: ValidationOptions,
+) =>
   ClassValidateIf(
-    (o) => o !== undefined && o !== '' && o !== null,
+    (o: { [key: string]: string | undefined | null }) =>
+      o[key] !== undefined && o[key] !== '' && o[key] !== null,
     withI18nMessage('validation.IS_NOT_EMPTY', validationOptions),
   );
 

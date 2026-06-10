@@ -37,7 +37,7 @@ import { NodeRenameDto } from './dto/node-rename.dto';
 import { NodeUploadDto } from './dto/node-upload.dto';
 import { NodeService } from './node.service';
 
-@Controller('node')
+@Controller('nodes')
 @ApiTags('Nodes')
 @ApiBearerAuth()
 export class NodeController {
@@ -45,11 +45,12 @@ export class NodeController {
 
   @Get()
   async list(@Query() data: NodeListDto, @CurrentUser() user: UserEntity) {
-    const result = await this.nodeService.list(data, user);
+    const listData = this.normalizeListQuery(data);
+    const result = await this.nodeService.list(listData, user);
     return {
       ...result,
-      page: data.page,
-      limit: data.limit,
+      page: listData.page,
+      limit: listData.limit,
     };
   }
 
@@ -86,10 +87,12 @@ export class NodeController {
         parent_id: {
           type: 'string',
           nullable: true,
+          default: '',
         },
         storage_provider_id: {
           type: 'string',
           nullable: true,
+          default: '',
         },
       },
     },
@@ -152,5 +155,12 @@ export class NodeController {
     @CurrentUser() user: UserEntity,
   ) {
     return await this.nodeService.rename(id, data, user);
+  }
+
+  private normalizeListQuery(data: NodeListDto): NodeListDto {
+    return {
+      ...data,
+      parent_id: data.parent_id?.trim() || undefined,
+    };
   }
 }

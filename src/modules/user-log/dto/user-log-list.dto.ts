@@ -33,7 +33,7 @@ export class UserLogListDto extends BaseListDto {
     example: '',
   })
   @ApiPropertyOptional()
-  @ValidateIfNotEmpty()
+  @ValidateIfNotEmpty('user_id')
   @IsOptional()
   @IsUUID()
   user_id?: string;
