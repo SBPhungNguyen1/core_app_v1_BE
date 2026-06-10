@@ -31,9 +31,12 @@ import { UserEntity } from 'src/common/entities/user.entity';
 import { NodeCopyDto } from './dto/node-copy.dto';
 import { NodeCreateFolderDto } from './dto/node-create-folder.dto';
 import { NodeDeleteDto } from './dto/node-delete.dto';
+import { NodeEmptyTrashDto } from './dto/node-empty-trash.dto';
 import { NodeListDto } from './dto/node-list.dto';
 import { NodeMoveDto } from './dto/node-move.dto';
 import { NodeRenameDto } from './dto/node-rename.dto';
+import { NodeTrashActionDto } from './dto/node-trash-action.dto';
+import { NodeTrashListDto } from './dto/node-trash-list.dto';
 import { NodeUploadDto } from './dto/node-upload.dto';
 import { NodeService } from './node.service';
 
@@ -52,6 +55,43 @@ export class NodeController {
       page: listData.page,
       limit: listData.limit,
     };
+  }
+
+  @Get('trash')
+  async trashList(
+    @Query() data: NodeTrashListDto,
+    @CurrentUser() user: UserEntity,
+  ) {
+    const result = await this.nodeService.trashList(data, user);
+    return {
+      ...result,
+      page: data.page,
+      limit: data.limit,
+    };
+  }
+
+  @Post('trash/restore')
+  async restoreTrash(
+    @Body() data: NodeTrashActionDto,
+    @CurrentUser() user: UserEntity,
+  ) {
+    await this.nodeService.restoreTrash(data.ids, user);
+  }
+
+  @Delete('trash/permanent')
+  async permanentDeleteTrash(
+    @Body() data: NodeTrashActionDto,
+    @CurrentUser() user: UserEntity,
+  ) {
+    await this.nodeService.permanentDeleteTrash(data.ids, user);
+  }
+
+  @Delete('trash/empty')
+  async emptyTrash(
+    @Query() data: NodeEmptyTrashDto,
+    @CurrentUser() user: UserEntity,
+  ) {
+    await this.nodeService.emptyTrash(data, user);
   }
 
   @Get(':id/detail')

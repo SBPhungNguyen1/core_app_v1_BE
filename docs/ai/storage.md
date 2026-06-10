@@ -28,20 +28,24 @@ Both providers implement `StorageClient`:
 `src/modules/node` exposes authenticated file/folder management APIs:
 
 - `GET /nodes` lists non-deleted nodes for the current user in the required `storage_provider_id`. Without `parent_id`, it returns root nodes only. With `parent_id`, it returns only direct children of that parent, not deeper descendants. Optional filters: `type`, `name`, plus paging/sort.
-- `GET /node/:id/detail` returns one non-deleted node owned by the current user.
-- `POST /node/folder` creates a folder.
-- `POST /node/file` uploads multipart field `file_upload`.
-- `GET /node/:id/download` streams file content. Folder download is not supported.
-- `DELETE /node` soft-deletes files/folders by ids.
-- `PUT /node/:id/move` moves a file/folder to another folder or root in the same storage provider.
-- `POST /node/:id/copy` copies a file/folder to another folder or root in the same storage provider.
-- `PUT /node/:id/rename` renames a file/folder.
+- `GET /nodes/:id/detail` returns one non-deleted node owned by the current user.
+- `POST /nodes/folder` creates a folder.
+- `POST /nodes/file` uploads multipart field `file_upload`.
+- `GET /nodes/:id/download` streams file content. Folder download is not supported.
+- `DELETE /nodes` soft-deletes files/folders by ids.
+- `GET /nodes/trash` lists current-user trash root items that were deleted within the 30-day retention window. Descendants whose parent is also in trash are hidden from this list. Optional filters: `storage_provider_id`, `type`, `name`, plus paging/sort. Allowed trash sort fields include `deleted_at`.
+- `POST /nodes/trash/restore` restores trash items by ids. Folder restore also restores deleted descendants still within retention. If a restored item's parent is still in trash and is not restored in the same batch, the item is restored to root.
+- `DELETE /nodes/trash/permanent` permanently deletes selected trash items and their deleted descendants immediately, including deleted descendants that are already outside the 30-day list window but have not yet been cleaned by the cron job.
+- `DELETE /nodes/trash/empty` permanently deletes all current-user trash items still within retention, optionally filtered by `storage_provider_id`.
+- `PUT /nodes/:id/move` moves a file/folder to another folder or root in the same storage provider.
+- `POST /nodes/:id/copy` copies a file/folder to another folder or root in the same storage provider.
+- `PUT /nodes/:id/rename` renames a file/folder.
 
 Node operations generally scope data by `created_by` and `is_deleted = 0`. If `parent_id` is provided, the child inherits its parent storage provider; otherwise `storage_provider_id` or the user's default provider is used. Duplicate names with the same type under the same parent/provider are rejected.
 
 Node responses include only `id`, `name`, and `type` for nested `parent` and `storage_provider` objects.
 
-Delete only updates DB soft-delete fields (`is_deleted`, `deleted_by`, `deleted_at`) on the selected node and descendants. It does not delete storage objects immediately. `NodeTaskService` runs a daily cleanup job that permanently deletes provider objects and DB rows only after `deleted_at` is at least 30 days old. Cleanup processes deeper nodes before parents; if provider deletion fails for any node, that node plus related ancestors/descendants in the same cleanup batch are kept in DB so a later cleanup can retry the subtree. Provider "not found" responses are treated as already deleted, so the matching DB rows can still be permanently removed. Successful cleanup rows are permanently deleted from deepest depth to root depth.
+Delete only updates DB soft-delete fields (`is_deleted`, `deleted_by`, `deleted_at`) on the selected node and descendants. It does not delete storage objects immediately. Trash management is scoped to `created_by = current user.id` and exposes only items with `deleted_at` in the last 30 days. `NodeTaskService` runs a daily cleanup job that permanently deletes provider objects and DB rows after retention. Manual permanent delete and empty trash use the same cleanup path. Cleanup processes deeper nodes before parents; if provider deletion fails for any node, that node plus related ancestors/descendants in the same cleanup batch are kept in DB so a later cleanup can retry the subtree. Provider "not found" responses are treated as already deleted, so the matching DB rows can still be permanently removed. Successful cleanup rows are permanently deleted from deepest depth to root depth.
 
 Create/upload/copy write the provider object first and then save node rows inside a DB transaction; if DB persistence fails, created provider objects are removed on a best-effort basis. Move/rename write the provider move first and then save node rows in a DB transaction; if DB persistence fails, the provider move is rolled back best-effort.
 

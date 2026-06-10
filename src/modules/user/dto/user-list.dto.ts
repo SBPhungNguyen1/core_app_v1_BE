@@ -33,7 +33,7 @@ export class UserListDto extends BaseListDto {
   @ApiPropertyOptional()
   @ValidateIfNotEmpty('role_id')
   @IsOptional()
-  @IsUUID()
+  @IsUUID('4')
   role_id?: string;
 
   @ApiProperty({ example: -1, description: '-1: All, 0: Inactive, 1: Active' })

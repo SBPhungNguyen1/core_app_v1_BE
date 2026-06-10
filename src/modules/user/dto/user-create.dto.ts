@@ -40,7 +40,7 @@ export class UserCreateDto {
 
   @ApiProperty({ example: '' })
   @ValidateIfNotEmpty('role_id')
-  @IsUUID()
+  @IsUUID('4')
   role_id!: string;
 
   @ApiProperty({ example: '' })

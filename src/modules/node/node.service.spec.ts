@@ -313,6 +313,61 @@ describe('NodeService', () => {
     );
   });
 
+  it('lists trash nodes within the retention window for the current user', async () => {
+    const deletedAt = new Date('2026-06-01T00:00:00.000Z');
+    const item = {
+      id: 'node-1',
+      name: 'old.txt',
+      type: 'file',
+      deleted_at: deletedAt,
+      parent: null,
+      storage_provider: {
+        ...provider,
+        name: 'MinIO Storage',
+      },
+    };
+    const builder = createBuilder({ manyAndCount: [[item], 1] });
+    nodeRepo.getBuilder.mockReturnValueOnce(builder);
+
+    const result = await service.trashList(
+      {
+        page: 1,
+        limit: 10,
+        sort_by: 'deleted_at',
+        sort_order: 'DESC',
+        storage_provider_id: provider.id,
+        type: 'file',
+        name: 'old',
+      },
+      user as never,
+    );
+
+    expect(builder.where).toHaveBeenCalledWith('node.created_by = :created_by', {
+      created_by: user.id,
+    });
+    expect(builder.andWhere).toHaveBeenCalledWith('node.is_deleted = 1');
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      'node.deleted_at >= :deleted_at',
+      { deleted_at: new Date('2026-05-11T00:00:00.000Z') },
+    );
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      '(parent.id IS NULL OR parent.is_deleted = 0 OR parent.deleted_at < :deleted_at)',
+      { deleted_at: new Date('2026-05-11T00:00:00.000Z') },
+    );
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      'storage_provider.id = :storage_provider_id',
+      { storage_provider_id: provider.id },
+    );
+    expect(builder.andWhere).toHaveBeenCalledWith('node.type = :type', {
+      type: 'file',
+    });
+    expect(builder.andWhere).toHaveBeenCalledWith('node.name LIKE :name', {
+      name: '%old%',
+    });
+    expect(builder.orderBy).toHaveBeenCalledWith('node.deleted_at', 'DESC');
+    expect(result.items[0].deleted_at).toBe(deletedAt);
+  });
+
   it('limits parent and storage provider fields in detail results', async () => {
     nodeRepo.findOne.mockResolvedValue({
       id: 'node-1',
@@ -473,6 +528,142 @@ describe('NodeService', () => {
     expect(child.is_deleted).toBe(1);
     expect(storageClient.deleteNode).not.toHaveBeenCalled();
     expect(nodeRepo.save).toHaveBeenCalledWith([folder, child]);
+  });
+
+  it('restores trash nodes and descendants', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      name: 'Documents',
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_by: user.id,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      parent: null,
+      storage_provider: provider,
+    };
+    const child = {
+      id: 'node-2',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1.node_2',
+      depth: 1,
+      is_deleted: 1,
+      deleted_by: user.id,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      parent: folder,
+      storage_provider: provider,
+    };
+    nodeRepo.find.mockResolvedValueOnce([folder]);
+    nodeRepo.createQueryBuilder.mockReturnValueOnce(
+      createBuilder({ many: [child] }),
+    );
+    nodeRepo.getBuilder
+      .mockReturnValueOnce(createBuilder({ exists: false }))
+      .mockReturnValueOnce(createBuilder({ exists: false }));
+
+    await service.restoreTrash(['node-1'], user as never);
+
+    expect(folder.is_deleted).toBe(0);
+    expect(folder.deleted_by).toBeNull();
+    expect(folder.deleted_at).toBeNull();
+    expect(child.is_deleted).toBe(0);
+    expect(child.parent).toBe(folder);
+    expect(child.path).toBe('node_1.node_2');
+    expect(nodeRepo.manager.transaction).toHaveBeenCalled();
+    expect(nodeRepo.save).toHaveBeenCalledWith([folder, child]);
+  });
+
+  it('restores trash nodes to root when their deleted parent is outside the restore batch', async () => {
+    const deletedParent = {
+      id: 'parent-1',
+      type: 'folder',
+      name: 'Parent',
+      path: 'parent_1',
+      depth: 0,
+      is_deleted: 1,
+      storage_provider: provider,
+    };
+    const child = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'parent_1.node_1',
+      depth: 1,
+      is_deleted: 1,
+      deleted_by: user.id,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      parent: deletedParent,
+      storage_provider: provider,
+    };
+    nodeRepo.find.mockResolvedValueOnce([child]);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+
+    await service.restoreTrash(['node-1'], user as never);
+
+    expect(child.parent).toBeNull();
+    expect(child.is_root).toBe(1);
+    expect(child.depth).toBe(0);
+    expect(child.path).toBe('node_1');
+  });
+
+  it('rejects restore when an active node has the same name in the target scope', async () => {
+    const child = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_by: user.id,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      parent: null,
+      storage_provider: provider,
+    };
+    nodeRepo.find.mockResolvedValueOnce([child]);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: true }));
+
+    await expect(
+      service.restoreTrash(['node-1'], user as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(nodeRepo.save).not.toHaveBeenCalledWith([child]);
+  });
+
+  it('rejects restore when two trash items would conflict in the same target scope', async () => {
+    const first = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_by: user.id,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      parent: null,
+      storage_provider: provider,
+    };
+    const second = {
+      id: 'node-2',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_2',
+      depth: 0,
+      is_deleted: 1,
+      deleted_by: user.id,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      parent: null,
+      storage_provider: provider,
+    };
+    nodeRepo.find.mockResolvedValueOnce([first, second]);
+    nodeRepo.getBuilder
+      .mockReturnValueOnce(createBuilder({ exists: false }))
+      .mockReturnValueOnce(createBuilder({ exists: false }));
+
+    await expect(
+      service.restoreTrash(['node-1', 'node-2'], user as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(nodeRepo.save).not.toHaveBeenCalledWith([first, second]);
   });
 
   it('moves a folder and updates descendant path/storage key', async () => {
@@ -1000,6 +1191,156 @@ describe('NodeService', () => {
     expect(deletedAtOperator._type).toBe('lessThanOrEqual');
     expect(storageClient.deleteNode).toHaveBeenCalledWith('old.txt');
     expect(nodeRepo.delete).toHaveBeenCalledWith(['node-1']);
+  });
+
+  it('permanently deletes selected trash nodes and descendants with the cleanup path', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+    };
+    const child = {
+      id: 'node-2',
+      type: 'file',
+      storage_key: 'Documents/hello.txt',
+      storage_provider: provider,
+      path: 'node_1.node_2',
+      depth: 1,
+      is_deleted: 1,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+    };
+    nodeRepo.find.mockResolvedValueOnce([folder]);
+    nodeRepo.createQueryBuilder.mockReturnValueOnce(
+      createBuilder({ many: [child] }),
+    );
+
+    await service.permanentDeleteTrash(['node-1'], user as never);
+
+    expect(storageClient.deleteNode).toHaveBeenNthCalledWith(
+      1,
+      'Documents/hello.txt',
+    );
+    expect(storageClient.deleteNode).toHaveBeenNthCalledWith(2, 'Documents/');
+    expect(nodeRepo.delete).toHaveBeenNthCalledWith(1, ['node-2']);
+    expect(nodeRepo.delete).toHaveBeenNthCalledWith(2, ['node-1']);
+  });
+
+  it('permanently deletes expired descendants when deleting a retained trash folder', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+    };
+    const expiredChild = {
+      id: 'node-2',
+      type: 'file',
+      storage_key: 'Documents/old.txt',
+      storage_provider: provider,
+      path: 'node_1.node_2',
+      depth: 1,
+      is_deleted: 1,
+      deleted_at: new Date('2026-05-01T00:00:00.000Z'),
+    };
+    const descendantsBuilder = createBuilder({ many: [expiredChild] });
+    nodeRepo.find.mockResolvedValueOnce([folder]);
+    nodeRepo.createQueryBuilder.mockReturnValueOnce(descendantsBuilder);
+
+    await service.permanentDeleteTrash(['node-1'], user as never);
+
+    expect(descendantsBuilder.andWhere).toHaveBeenCalledWith(
+      'node.is_deleted = 1',
+    );
+    expect(descendantsBuilder.andWhere).not.toHaveBeenCalledWith(
+      'node.deleted_at >= :deleted_at',
+      expect.anything(),
+    );
+    expect(nodeRepo.delete).toHaveBeenNthCalledWith(1, ['node-2']);
+    expect(nodeRepo.delete).toHaveBeenNthCalledWith(2, ['node-1']);
+  });
+
+  it('empties trash for the current user with optional provider filter', async () => {
+    const deletedFile = {
+      id: 'node-1',
+      type: 'file',
+      storage_key: 'old.txt',
+      storage_provider: provider,
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+    };
+    const builder = createBuilder({ many: [deletedFile] });
+    nodeRepo.getBuilder.mockReturnValueOnce(builder);
+
+    await service.emptyTrash(
+      {
+        page: 1,
+        limit: 10,
+        sort_by: 'deleted_at',
+        sort_order: 'DESC',
+        storage_provider_id: provider.id,
+      },
+      user as never,
+    );
+
+    expect(builder.where).toHaveBeenCalledWith('node.created_by = :created_by', {
+      created_by: user.id,
+    });
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      'storage_provider.id = :storage_provider_id',
+      { storage_provider_id: provider.id },
+    );
+    expect(storageClient.deleteNode).toHaveBeenCalledWith('old.txt');
+    expect(nodeRepo.delete).toHaveBeenCalledWith(['node-1']);
+  });
+
+  it('empties retained trash folders with expired deleted descendants', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+    };
+    const expiredChild = {
+      id: 'node-2',
+      type: 'file',
+      storage_key: 'Documents/old.txt',
+      storage_provider: provider,
+      path: 'node_1.node_2',
+      depth: 1,
+      is_deleted: 1,
+      deleted_at: new Date('2026-05-01T00:00:00.000Z'),
+    };
+    const trashBuilder = createBuilder({ many: [folder] });
+    const descendantsBuilder = createBuilder({ many: [expiredChild] });
+    nodeRepo.getBuilder.mockReturnValueOnce(trashBuilder);
+    nodeRepo.createQueryBuilder.mockReturnValueOnce(descendantsBuilder);
+
+    await service.emptyTrash({ storage_provider_id: provider.id }, user as never);
+
+    expect(descendantsBuilder.andWhere).toHaveBeenCalledWith(
+      'node.is_deleted = 1',
+    );
+    expect(descendantsBuilder.andWhere).not.toHaveBeenCalledWith(
+      'node.deleted_at >= :deleted_at',
+      expect.anything(),
+    );
+    expect(nodeRepo.delete).toHaveBeenNthCalledWith(1, ['node-2']);
+    expect(nodeRepo.delete).toHaveBeenNthCalledWith(2, ['node-1']);
   });
 
   it('keeps DB records when cleanup cannot delete provider objects', async () => {

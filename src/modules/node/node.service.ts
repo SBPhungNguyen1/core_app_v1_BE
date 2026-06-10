@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as path from 'path';
-import { In, LessThanOrEqual, Repository } from 'typeorm';
+import { In, LessThanOrEqual, MoreThanOrEqual, Repository } from 'typeorm';
 import { NodeEntity } from 'src/common/entities/node.entity';
 import { NodeRepository } from 'src/common/repositories/node.repository';
 import { StorageProviderService } from '../storage-provider/storage-provider.service';
@@ -21,6 +21,8 @@ import { NodeUploadDto } from './dto/node-upload.dto';
 import { NodeMoveDto } from './dto/node-move.dto';
 import { NodeCopyDto } from './dto/node-copy.dto';
 import { NodeRenameDto } from './dto/node-rename.dto';
+import { NodeTrashListDto } from './dto/node-trash-list.dto';
+import { NodeEmptyTrashDto } from './dto/node-empty-trash.dto';
 
 @Injectable()
 export class NodeService {
@@ -75,6 +77,39 @@ export class NodeService {
   async detail(id: string, user: UserEntity) {
     const item = await this.findActiveNode(id, user);
     return this.toNodeResponse(item);
+  }
+
+  async trashList(data: NodeTrashListDto, user: UserEntity) {
+    const builder = this.nodeRepo
+      .getBuilder('node')
+      .leftJoinAndSelect('node.parent', 'parent')
+      .leftJoinAndSelect('node.storage_provider', 'storage_provider')
+      .where('node.created_by = :created_by', { created_by: user.id })
+      .andWhere('node.is_deleted = 1')
+      .andWhere('node.deleted_at >= :deleted_at', {
+        deleted_at: this.getTrashRetentionStart(),
+      })
+      .andWhere(
+        '(parent.id IS NULL OR parent.is_deleted = 0 OR parent.deleted_at < :deleted_at)',
+        {
+          deleted_at: this.getTrashRetentionStart(),
+        },
+      );
+
+    this.applyTrashListFilters(builder, data);
+
+    const sortBy = this.getSafeSortBy(data.sort_by, ['deleted_at']);
+    const result = await getPagination(
+      builder,
+      data.page,
+      data.limit,
+      `node.${sortBy}`,
+      data.sort_order,
+    );
+    return {
+      ...result,
+      items: result.items.map((item) => this.toNodeResponse(item)),
+    };
   }
 
   async createFolder(data: NodeCreateFolderDto, user: UserEntity) {
@@ -232,6 +267,101 @@ export class NodeService {
       item.updated_by = user.id;
     }
     await this.nodeRepo.save(allItems);
+  }
+
+  async restoreTrash(ids: string[], user: UserEntity) {
+    await this.withNodeTransaction(async (nodeRepo) => {
+      const items = await this.findTrashNodesByIds(ids, user, nodeRepo);
+      if (items.length === 0) {
+        return throwError(this.i18n.t('index.data_not_found'));
+      }
+
+      const descendants = await this.findDeletedDescendants(
+        items.filter((item) => item.type === 'folder'),
+        user,
+        nodeRepo,
+      );
+      const allItems = this.uniqueNodes([...items, ...descendants]).sort(
+        (a, b) => a.depth - b.depth,
+      );
+      const batchIds = new Set(allItems.map((item) => item.id));
+      const itemById = new Map(allItems.map((item) => [item.id, item]));
+      const targetParents = new Map<string, NodeEntity | null>();
+
+      for (const item of allItems) {
+        const parent = item.parent?.id ? itemById.get(item.parent.id) : null;
+        const targetParent =
+          parent ?? (item.parent?.is_deleted === 0 ? item.parent : null);
+        targetParents.set(item.id, targetParent);
+        await this.ensureNameAvailable(
+          item.name,
+          item.type,
+          targetParent,
+          this.requireProvider(item),
+          user,
+          item.id,
+          nodeRepo,
+        );
+      }
+
+      this.ensureRestoreBatchNamesAvailable(allItems, targetParents);
+
+      for (const item of allItems) {
+        const parent = item.parent?.id ? itemById.get(item.parent.id) : null;
+        if (item.parent?.is_deleted === 1 && !batchIds.has(item.parent.id)) {
+          item.parent = null;
+        } else if (parent) {
+          item.parent = parent;
+        }
+        item.is_root = item.parent ? 0 : 1;
+        item.depth = item.parent ? item.parent.depth + 1 : 0;
+        item.path = this.buildNodePath(item, item.parent);
+        item.is_deleted = 0;
+        item.deleted_by = null;
+        item.deleted_at = null;
+        item.updated_by = user.id;
+      }
+
+      await nodeRepo.save(allItems);
+    });
+  }
+
+  async permanentDeleteTrash(ids: string[], user: UserEntity) {
+    const items = await this.findTrashNodesByIds(ids, user);
+    if (items.length === 0) {
+      return throwError(this.i18n.t('index.data_not_found'));
+    }
+    const descendants = await this.findAllDeletedDescendants(
+      items.filter((item) => item.type === 'folder'),
+      user,
+    );
+    await this.permanentlyDeleteNodes(
+      this.uniqueNodes([...items, ...descendants]),
+    );
+  }
+
+  async emptyTrash(data: NodeEmptyTrashDto, user: UserEntity) {
+    const builder = this.nodeRepo
+      .getBuilder('node')
+      .leftJoinAndSelect('node.storage_provider', 'storage_provider')
+      .where('node.created_by = :created_by', { created_by: user.id })
+      .andWhere('node.is_deleted = 1')
+      .andWhere('node.deleted_at >= :deleted_at', {
+        deleted_at: this.getTrashRetentionStart(),
+      });
+    if (data.storage_provider_id) {
+      builder.andWhere('storage_provider.id = :storage_provider_id', {
+        storage_provider_id: data.storage_provider_id,
+      });
+    }
+    const items = await builder.getMany();
+    const descendants = await this.findAllDeletedDescendants(
+      items.filter((item) => item.type === 'folder'),
+      user,
+    );
+    await this.permanentlyDeleteNodes(
+      this.uniqueNodes([...items, ...descendants]),
+    );
   }
 
   async move(id: string, data: NodeMoveDto, user: UserEntity) {
@@ -393,19 +523,21 @@ export class NodeService {
 
   async cleanDeletedNodes() {
     // Find nodes that are marked as deleted and exceed the retention period (e.g., 30 days)
-    const expiredDeletedAt = dateNow().subtract(30, 'days').toDate();
+    const expiredDeletedAt = this.getTrashRetentionStart();
     const itemsToDelete = await this.nodeRepo.find({
       where: { is_deleted: 1, deleted_at: LessThanOrEqual(expiredDeletedAt) },
       relations: { storage_provider: true },
       order: { depth: 'DESC' },
     });
-    if (itemsToDelete.length === 0) {
+    await this.permanentlyDeleteNodes(itemsToDelete);
+  }
+
+  private async permanentlyDeleteNodes(items: NodeEntity[]) {
+    if (items.length === 0) {
       return;
     }
     const failedItems: NodeEntity[] = [];
-    const itemsByDepthDesc = [...itemsToDelete].sort(
-      (a, b) => b.depth - a.depth,
-    );
+    const itemsByDepthDesc = [...items].sort((a, b) => b.depth - a.depth);
     for (const item of itemsByDepthDesc) {
       if (item.storage_key && item.storage_provider) {
         try {
@@ -504,6 +636,22 @@ export class NodeService {
     return item;
   }
 
+  private async findTrashNodesByIds(
+    ids: string[],
+    user: UserEntity,
+    nodeRepo: Repository<NodeEntity> = this.nodeRepo,
+  ) {
+    return nodeRepo.find({
+      where: {
+        id: In(ids),
+        created_by: user.id,
+        is_deleted: 1,
+        deleted_at: MoreThanOrEqual(this.getTrashRetentionStart()),
+      },
+      relations: { parent: true, storage_provider: true },
+    });
+  }
+
   private async ensureNameAvailable(
     name: string,
     type: 'file' | 'folder',
@@ -511,9 +659,9 @@ export class NodeService {
     provider: StorageProviderEntity,
     user: UserEntity,
     excludeId?: string,
+    nodeRepo: Repository<NodeEntity> = this.nodeRepo,
   ) {
-    const builder = this.nodeRepo
-      .getBuilder('node')
+    const builder = this.getNodeBuilder(nodeRepo, 'node')
       .leftJoin('node.parent', 'parent')
       .leftJoin('node.storage_provider', 'storage_provider')
       .where('node.created_by = :created_by', { created_by: user.id })
@@ -541,11 +689,32 @@ export class NodeService {
     return this.findDescendants(folders, user, false);
   }
 
+  private async findDeletedDescendants(
+    folders: NodeEntity[],
+    user: UserEntity,
+    nodeRepo: Repository<NodeEntity> = this.nodeRepo,
+  ) {
+    return this.findDescendants(folders, user, true, nodeRepo, {
+      onlyDeleted: true,
+      withinTrashRetention: true,
+    });
+  }
+
+  private async findAllDeletedDescendants(
+    folders: NodeEntity[],
+    user: UserEntity,
+  ) {
+    return this.findDescendants(folders, user, true, this.nodeRepo, {
+      onlyDeleted: true,
+    });
+  }
+
   private async findDescendants(
     folders: NodeEntity[],
     user: UserEntity,
     includeDeleted: boolean,
     nodeRepo: Repository<NodeEntity> = this.nodeRepo,
+    options: { onlyDeleted?: boolean; withinTrashRetention?: boolean } = {},
   ) {
     const paths = folders
       .map((item) => item.path)
@@ -559,7 +728,14 @@ export class NodeService {
       .leftJoinAndSelect('node.parent', 'parent')
       .leftJoinAndSelect('node.storage_provider', 'storage_provider')
       .where('node.created_by = :created_by', { created_by: user.id });
-    if (!includeDeleted) {
+    if (options.onlyDeleted) {
+      builder.andWhere('node.is_deleted = 1');
+      if (options.withinTrashRetention) {
+        builder.andWhere('node.deleted_at >= :deleted_at', {
+          deleted_at: this.getTrashRetentionStart(),
+        });
+      }
+    } else if (!includeDeleted) {
       builder.andWhere('node.is_deleted = 0');
     }
 
@@ -844,6 +1020,62 @@ export class NodeService {
     return Array.from(new Map(items.map((item) => [item.id, item])).values());
   }
 
+  private applyTrashListFilters(
+    builder: ReturnType<NodeRepository['getBuilder']>,
+    data: NodeTrashListDto,
+  ) {
+    if (data.storage_provider_id) {
+      builder.andWhere('storage_provider.id = :storage_provider_id', {
+        storage_provider_id: data.storage_provider_id,
+      });
+    }
+    if (data.type) {
+      builder.andWhere('node.type = :type', { type: data.type });
+    }
+    if (data.name) {
+      builder.andWhere('node.name LIKE :name', { name: `%${data.name}%` });
+    }
+  }
+
+  private getTrashRetentionStart() {
+    return dateNow().subtract(30, 'days').toDate();
+  }
+
+  private getNodeBuilder(
+    nodeRepo: Repository<NodeEntity>,
+    alias: string,
+  ): ReturnType<NodeRepository['getBuilder']> {
+    const repo = nodeRepo as Repository<NodeEntity> & {
+      getBuilder?: (alias?: string) => ReturnType<NodeRepository['getBuilder']>;
+    };
+    return repo.getBuilder
+      ? repo.getBuilder(alias)
+      : nodeRepo.createQueryBuilder(alias);
+  }
+
+  private ensureRestoreBatchNamesAvailable(
+    items: NodeEntity[],
+    targetParents: Map<string, NodeEntity | null>,
+  ) {
+    const seen = new Set<string>();
+    for (const item of items) {
+      const parent = targetParents.get(item.id) ?? null;
+      const provider = this.requireProvider(item);
+      const key = [
+        provider.id,
+        parent?.id ?? 'root',
+        item.type,
+        item.name,
+      ].join(':');
+      if (seen.has(key)) {
+        return throwError(
+          this.i18n.t('index._exists', { args: { o: 'name' } }),
+        );
+      }
+      seen.add(key);
+    }
+  }
+
   private excludeRelatedCleanupFailures(
     items: NodeEntity[],
     failedItems: NodeEntity[],
@@ -903,8 +1135,15 @@ export class NodeService {
     };
   }
 
-  private getSafeSortBy(sortBy: string) {
-    return ['name', 'type', 'size', 'created_at', 'updated_at'].includes(sortBy)
+  private getSafeSortBy(sortBy: string, extraFields: string[] = []) {
+    return [
+      'name',
+      'type',
+      'size',
+      'created_at',
+      'updated_at',
+      ...extraFields,
+    ].includes(sortBy)
       ? sortBy
       : 'created_at';
   }
