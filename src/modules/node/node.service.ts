@@ -1,6 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import * as path from 'path';
-import { In } from 'typeorm';
+import { In, LessThanOrEqual, Repository } from 'typeorm';
 import { NodeEntity } from 'src/common/entities/node.entity';
 import { NodeRepository } from 'src/common/repositories/node.repository';
 import { StorageProviderService } from '../storage-provider/storage-provider.service';
@@ -13,7 +13,7 @@ import {
   StorageMetadata,
 } from 'src/common/storage';
 import { StorageProviderEntity } from 'src/common/entities/storage-provider.entity';
-import { getPagination, throwError } from 'src/common/helpers';
+import { dateNow, getPagination, throwError } from 'src/common/helpers';
 import { I18nService } from 'nestjs-i18n';
 import { NodeListDto } from './dto/node-list.dto';
 import { NodeCreateFolderDto } from './dto/node-create-folder.dto';
@@ -30,6 +30,8 @@ export class NodeService {
     private readonly i18n: I18nService,
   ) {}
 
+  private readonly logger = new Logger(NodeService.name);
+
   async list(data: NodeListDto, user: UserEntity) {
     const builder = this.nodeRepo
       .getBuilder('node')
@@ -38,18 +40,16 @@ export class NodeService {
       .where('node.created_by = :created_by', { created_by: user.id })
       .andWhere('node.is_deleted = 0');
 
+    builder.andWhere('storage_provider.id = :storage_provider_id', {
+      storage_provider_id: data.storage_provider_id,
+    });
+
     if (data.parent_id) {
       builder.andWhere('parent.id = :parent_id', {
         parent_id: data.parent_id,
       });
     } else {
       builder.andWhere('node.parent_id IS NULL');
-    }
-
-    if (data.storage_provider_id) {
-      builder.andWhere('storage_provider.id = :storage_provider_id', {
-        storage_provider_id: data.storage_provider_id,
-      });
     }
     if (data.type) {
       builder.andWhere('node.type = :type', { type: data.type });
@@ -100,27 +100,35 @@ export class NodeService {
       parentKey: this.getStorageParentKey(target.parent),
     });
 
-    const item = this.nodeRepo.create({
-      type: 'folder',
-      name,
-      extension: '',
-      mime_type: '',
-      size: storageInfo.size ?? 0,
-      storage_key: storageInfo.key,
-      storage_metadata: storageInfo.metadata ?? null,
-      path: null,
-      depth: target.parent ? target.parent.depth + 1 : 0,
-      checksum: storageInfo.checksum ?? null,
-      is_root: target.parent ? 0 : 1,
-      is_deleted: 0,
-      parent: target.parent,
-      storage_provider: target.provider,
-      created_by: user.id,
-    });
-    await this.nodeRepo.save(item);
-    item.path = this.buildNodePath(item, target.parent);
-    await this.nodeRepo.save(item);
-    return this.toNodeResponse(item);
+    try {
+      const item = await this.withNodeTransaction(async (nodeRepo) => {
+        const created = nodeRepo.create({
+          type: 'folder',
+          name,
+          extension: '',
+          mime_type: '',
+          size: storageInfo.size ?? 0,
+          storage_key: storageInfo.key,
+          storage_metadata: storageInfo.metadata ?? null,
+          path: null,
+          depth: target.parent ? target.parent.depth + 1 : 0,
+          checksum: storageInfo.checksum ?? null,
+          is_root: target.parent ? 0 : 1,
+          is_deleted: 0,
+          parent: target.parent,
+          storage_provider: target.provider,
+          created_by: user.id,
+        });
+        await nodeRepo.save(created);
+        created.path = this.buildNodePath(created, target.parent);
+        await nodeRepo.save(created);
+        return created;
+      });
+      return this.toNodeResponse(item);
+    } catch (error) {
+      await this.deleteStorageNodeQuietly(storageClient, storageInfo.key);
+      throw error;
+    }
   }
 
   async uploadFile(
@@ -153,27 +161,35 @@ export class NodeService {
       mimeType: file.mimetype,
     });
 
-    const item = this.nodeRepo.create({
-      type: 'file',
-      name,
-      extension: this.getExtension(name),
-      mime_type: file.mimetype,
-      size: storageInfo.size ?? file.size,
-      storage_key: storageInfo.key,
-      storage_metadata: storageInfo.metadata ?? null,
-      path: null,
-      depth: target.parent ? target.parent.depth + 1 : 0,
-      checksum: storageInfo.checksum ?? null,
-      is_root: target.parent ? 0 : 1,
-      is_deleted: 0,
-      parent: target.parent,
-      storage_provider: target.provider,
-      created_by: user.id,
-    });
-    await this.nodeRepo.save(item);
-    item.path = this.buildNodePath(item, target.parent);
-    await this.nodeRepo.save(item);
-    return this.toNodeResponse(item);
+    try {
+      const item = await this.withNodeTransaction(async (nodeRepo) => {
+        const created = nodeRepo.create({
+          type: 'file',
+          name,
+          extension: this.getExtension(name),
+          mime_type: file.mimetype,
+          size: storageInfo.size ?? file.size,
+          storage_key: storageInfo.key,
+          storage_metadata: storageInfo.metadata ?? null,
+          path: null,
+          depth: target.parent ? target.parent.depth + 1 : 0,
+          checksum: storageInfo.checksum ?? null,
+          is_root: target.parent ? 0 : 1,
+          is_deleted: 0,
+          parent: target.parent,
+          storage_provider: target.provider,
+          created_by: user.id,
+        });
+        await nodeRepo.save(created);
+        created.path = this.buildNodePath(created, target.parent);
+        await nodeRepo.save(created);
+        return created;
+      });
+      return this.toNodeResponse(item);
+    } catch (error) {
+      await this.deleteStorageNodeQuietly(storageClient, storageInfo.key);
+      throw error;
+    }
   }
 
   async download(id: string, user: UserEntity) {
@@ -239,6 +255,7 @@ export class NodeService {
     );
     const oldPath = item.path;
     const oldKey = item.storage_key;
+    const oldParent = item.parent;
     const movedInfo = await storageClient.moveNode({
       key: this.requireStorageKey(item),
       name: item.name,
@@ -254,9 +271,28 @@ export class NodeService {
     item.storage_metadata = movedInfo.metadata ?? item.storage_metadata;
     item.checksum = movedInfo.checksum ?? item.checksum;
     item.updated_by = user.id;
-    await this.nodeRepo.save(item);
-    await this.updateDescendantsAfterMove(item, oldPath, oldKey, user);
-    return this.toNodeResponse(item);
+    try {
+      await this.withNodeTransaction(async (nodeRepo) => {
+        await nodeRepo.save(item);
+        await this.updateDescendantsAfterMove(
+          item,
+          oldPath,
+          oldKey,
+          user,
+          nodeRepo,
+        );
+      });
+      return this.toNodeResponse(item);
+    } catch (error) {
+      await this.rollbackStorageMoveQuietly(
+        storageClient,
+        item,
+        oldKey,
+        oldParent,
+        item.name,
+      );
+      throw error;
+    }
   }
 
   async copy(id: string, data: NodeCopyDto, user: UserEntity) {
@@ -276,14 +312,27 @@ export class NodeService {
     );
 
     const storageClient = await this.getStorageClientByProvider(provider);
-    const copied = await this.copyNodeRecursive(
-      item,
-      name,
-      targetParent,
-      storageClient,
-      user,
-    );
-    return this.toNodeResponse(copied);
+    const copiedStorageKeys: string[] = [];
+    let copied: NodeEntity | null = null;
+    try {
+      copied = await this.withNodeTransaction((nodeRepo) =>
+        this.copyNodeRecursive(
+          item,
+          name,
+          targetParent,
+          storageClient,
+          user,
+          nodeRepo,
+          copiedStorageKeys,
+        ),
+      );
+      return this.toNodeResponse(copied);
+    } catch (error) {
+      for (const key of copiedStorageKeys.reverse()) {
+        await this.deleteStorageNodeQuietly(storageClient, key);
+      }
+      throw error;
+    }
   }
 
   async rename(id: string, data: NodeRenameDto, user: UserEntity) {
@@ -301,8 +350,10 @@ export class NodeService {
     const storageClient = await this.getStorageClientByProvider(
       this.requireProvider(item),
     );
+    const oldName = item.name;
     const oldPath = item.path;
     const oldKey = item.storage_key;
+    const oldParent = item.parent;
     const movedInfo = await storageClient.moveNode({
       key: this.requireStorageKey(item),
       name,
@@ -316,9 +367,72 @@ export class NodeService {
     item.storage_metadata = movedInfo.metadata ?? item.storage_metadata;
     item.checksum = movedInfo.checksum ?? item.checksum;
     item.updated_by = user.id;
-    await this.nodeRepo.save(item);
-    await this.updateDescendantsAfterMove(item, oldPath, oldKey, user);
-    return this.toNodeResponse(item);
+    try {
+      await this.withNodeTransaction(async (nodeRepo) => {
+        await nodeRepo.save(item);
+        await this.updateDescendantsAfterMove(
+          item,
+          oldPath,
+          oldKey,
+          user,
+          nodeRepo,
+        );
+      });
+      return this.toNodeResponse(item);
+    } catch (error) {
+      await this.rollbackStorageMoveQuietly(
+        storageClient,
+        item,
+        oldKey,
+        oldParent,
+        oldName,
+      );
+      throw error;
+    }
+  }
+
+  async cleanDeletedNodes() {
+    // Find nodes that are marked as deleted and exceed the retention period (e.g., 30 days)
+    const expiredDeletedAt = dateNow().subtract(30, 'days').toDate();
+    const itemsToDelete = await this.nodeRepo.find({
+      where: { is_deleted: 1, deleted_at: LessThanOrEqual(expiredDeletedAt) },
+      relations: { storage_provider: true },
+      order: { depth: 'DESC' },
+    });
+    if (itemsToDelete.length === 0) {
+      return;
+    }
+    const failedItems: NodeEntity[] = [];
+    const itemsByDepthDesc = [...itemsToDelete].sort(
+      (a, b) => b.depth - a.depth,
+    );
+    for (const item of itemsByDepthDesc) {
+      if (item.storage_key && item.storage_provider) {
+        try {
+          const storageClient = await this.getStorageClientByProvider(
+            item.storage_provider,
+          );
+          await storageClient.deleteNode(item.storage_key);
+        } catch (error) {
+          failedItems.push(item);
+          this.logger.error(
+            `Failed to delete storage node with key ${item.storage_key}:`,
+            error,
+          );
+        }
+      }
+    }
+    const itemsSafeToDelete = this.excludeRelatedCleanupFailures(
+      itemsByDepthDesc,
+      failedItems,
+    );
+    if (itemsSafeToDelete.length === 0) {
+      return;
+    }
+    // Permanently delete the records from the database
+    for (const group of this.groupNodeIdsByDepthDesc(itemsSafeToDelete)) {
+      await this.nodeRepo.delete(group.ids);
+    }
   }
 
   async getStorageClient(storageProviderId: string, user: UserEntity) {
@@ -418,6 +532,15 @@ export class NodeService {
   }
 
   private async findActiveDescendants(folders: NodeEntity[], user: UserEntity) {
+    return this.findDescendants(folders, user, false);
+  }
+
+  private async findDescendants(
+    folders: NodeEntity[],
+    user: UserEntity,
+    includeDeleted: boolean,
+    nodeRepo: Repository<NodeEntity> = this.nodeRepo,
+  ) {
     const paths = folders
       .map((item) => item.path)
       .filter((item): item is string => !!item);
@@ -425,12 +548,14 @@ export class NodeService {
       return [];
     }
 
-    const builder = this.nodeRepo
-      .getBuilder('node')
+    const builder = nodeRepo
+      .createQueryBuilder('node')
       .leftJoinAndSelect('node.parent', 'parent')
       .leftJoinAndSelect('node.storage_provider', 'storage_provider')
-      .where('node.created_by = :created_by', { created_by: user.id })
-      .andWhere('node.is_deleted = 0');
+      .where('node.created_by = :created_by', { created_by: user.id });
+    if (!includeDeleted) {
+      builder.andWhere('node.is_deleted = 0');
+    }
 
     const descendantWheres = paths.map((nodePath, index) => {
       builder.setParameter(`path_${index}`, nodePath);
@@ -458,6 +583,8 @@ export class NodeService {
     targetParent: NodeEntity | null,
     storageClient: StorageClient,
     user: UserEntity,
+    nodeRepo: Repository<NodeEntity> = this.nodeRepo,
+    copiedStorageKeys: string[] = [],
   ): Promise<NodeEntity> {
     const storageInfo = await storageClient.copyNode({
       key: this.requireStorageKey(source),
@@ -465,8 +592,9 @@ export class NodeService {
       type: source.type,
       destinationParentKey: this.getStorageParentKey(targetParent),
     });
+    copiedStorageKeys.push(storageInfo.key);
     const provider = this.requireProvider(source);
-    const copied = this.nodeRepo.create({
+    const copied = nodeRepo.create({
       type: source.type,
       name,
       extension: source.type === 'file' ? this.getExtension(name) : '',
@@ -484,9 +612,9 @@ export class NodeService {
       storage_provider: provider,
       created_by: user.id,
     });
-    await this.nodeRepo.save(copied);
+    await nodeRepo.save(copied);
     copied.path = this.buildNodePath(copied, targetParent);
-    await this.nodeRepo.save(copied);
+    await nodeRepo.save(copied);
 
     if (source.type === 'folder') {
       const children = await this.findDirectChildren(source, user);
@@ -497,6 +625,8 @@ export class NodeService {
           copied,
           storageClient,
           user,
+          nodeRepo,
+          copiedStorageKeys,
         );
       }
     }
@@ -508,13 +638,16 @@ export class NodeService {
     oldPath: string | null,
     oldKey: string | null,
     user: UserEntity,
+    nodeRepo: Repository<NodeEntity> = this.nodeRepo,
   ) {
     if (item.type !== 'folder' || !oldPath || !item.path) {
       return;
     }
-    const descendants = await this.findActiveDescendants(
+    const descendants = await this.findDescendants(
       [{ ...item, path: oldPath }],
       user,
+      true,
+      nodeRepo,
     );
     const depthDelta =
       item.depth -
@@ -533,7 +666,52 @@ export class NodeService {
       }
     }
     if (descendants.length > 0) {
-      await this.nodeRepo.save(descendants);
+      await nodeRepo.save(descendants);
+    }
+  }
+
+  private withNodeTransaction<T>(
+    operation: (nodeRepo: Repository<NodeEntity>) => Promise<T>,
+  ): Promise<T> {
+    return this.nodeRepo.manager.transaction((manager) =>
+      operation(manager.getRepository(NodeEntity)),
+    );
+  }
+
+  private async deleteStorageNodeQuietly(
+    storageClient: StorageClient,
+    key: string,
+  ) {
+    try {
+      await storageClient.deleteNode(key);
+    } catch (error) {
+      this.logger.error(`Failed to rollback storage node ${key}:`, error);
+    }
+  }
+
+  private async rollbackStorageMoveQuietly(
+    storageClient: StorageClient,
+    item: NodeEntity,
+    oldKey: string | null,
+    oldParent: NodeEntity | null,
+    oldName: string,
+  ) {
+    if (!oldKey || !item.storage_key) {
+      return;
+    }
+    try {
+      await storageClient.moveNode({
+        key: item.storage_key,
+        name: oldName,
+        type: item.type,
+        destinationParentKey: this.getStorageParentKey(oldParent),
+      });
+      item.storage_key = oldKey;
+    } catch (error) {
+      this.logger.error(
+        `Failed to rollback storage node ${item.storage_key}:`,
+        error,
+      );
     }
   }
 
@@ -630,6 +808,44 @@ export class NodeService {
 
   private uniqueNodes(items: NodeEntity[]) {
     return Array.from(new Map(items.map((item) => [item.id, item])).values());
+  }
+
+  private excludeRelatedCleanupFailures(
+    items: NodeEntity[],
+    failedItems: NodeEntity[],
+  ) {
+    if (failedItems.length === 0) {
+      return items;
+    }
+    return items.filter(
+      (item) =>
+        !failedItems.some((failedItem) =>
+          this.areNodesInSameCleanupTree(item, failedItem),
+        ),
+    );
+  }
+
+  private areNodesInSameCleanupTree(item: NodeEntity, failedItem: NodeEntity) {
+    if (item.id === failedItem.id) {
+      return true;
+    }
+    if (!item.path || !failedItem.path) {
+      return false;
+    }
+    return (
+      item.path.startsWith(`${failedItem.path}.`) ||
+      failedItem.path.startsWith(`${item.path}.`)
+    );
+  }
+
+  private groupNodeIdsByDepthDesc(items: NodeEntity[]) {
+    const groups = new Map<number, string[]>();
+    for (const item of items) {
+      groups.set(item.depth, [...(groups.get(item.depth) ?? []), item.id]);
+    }
+    return Array.from(groups.entries())
+      .sort(([depthA], [depthB]) => depthB - depthA)
+      .map(([depth, ids]) => ({ depth, ids }));
   }
 
   private toNodeResponse(item: NodeEntity) {

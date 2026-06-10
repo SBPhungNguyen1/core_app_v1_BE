@@ -140,6 +140,10 @@ export const randomStr = (
   return result;
 };
 
+export const dateNow = (): dayjs.Dayjs => {
+  return dayjs();
+};
+
 export const isValidDate = (
   dateStr: string,
   format: string = DATE_F_VN,

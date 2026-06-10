@@ -37,13 +37,15 @@ Both providers implement `StorageClient`:
 - `POST /node/:id/copy` copies a file/folder to another folder or root in the same storage provider.
 - `PUT /node/:id/rename` renames a file/folder.
 
-Node operations always scope data by `created_by` and `is_deleted = 0`. If `parent_id` is provided, the child inherits its parent storage provider; otherwise `storage_provider_id` or the user's default provider is used. Duplicate names with the same type under the same parent/provider are rejected.
+Node operations generally scope data by `created_by` and `is_deleted = 0`. If `parent_id` is provided, the child inherits its parent storage provider; otherwise `storage_provider_id` or the user's default provider is used. Duplicate names with the same type under the same parent/provider are rejected.
 
 Node responses include only `id`, `name`, and `type` for nested `parent` and `storage_provider` objects.
 
-Delete only updates DB soft-delete fields (`is_deleted`, `deleted_by`, `deleted_at`) on the selected node and descendants. It does not delete storage objects immediately; physical cleanup is expected to run later from a cron/scheduled job.
+Delete only updates DB soft-delete fields (`is_deleted`, `deleted_by`, `deleted_at`) on the selected node and descendants. It does not delete storage objects immediately. `NodeTaskService` runs a daily cleanup job that permanently deletes provider objects and DB rows only after `deleted_at` is at least 30 days old. Cleanup processes deeper nodes before parents; if provider deletion fails for any node, that node plus related ancestors/descendants in the same cleanup batch are kept in DB so a later cleanup can retry the subtree. Successful cleanup rows are permanently deleted from deepest depth to root depth.
 
-`path` stores an `ltree` hierarchy built from sanitized node UUIDs, and `depth` is recalculated when moving/copying folder trees.
+Create/upload/copy write the provider object first and then save node rows inside a DB transaction; if DB persistence fails, created provider objects are removed on a best-effort basis. Move/rename write the provider move first and then save node rows in a DB transaction; if DB persistence fails, the provider move is rolled back best-effort.
+
+`path` stores an `ltree` hierarchy built from sanitized node UUIDs, and `depth` is recalculated when moving/copying folder trees. Moving or renaming a folder updates descendant `path`, `depth`, and storage key prefix for both active and soft-deleted descendants so deferred cleanup can still delete MinIO objects after the folder prefix changes.
 `idx_nodes_path_gist` is a GiST index on `nodes.path` for `ltree` descendant/ancestor queries such as `path <@ parent_path` and `path @> child_path`.
 
 Run pending database migrations with `pnpm migration:run`. Revert the latest migration with `pnpm migration:revert`. Both scripts use `src/database/data-source.ts`, which loads database connection values from `.env`.

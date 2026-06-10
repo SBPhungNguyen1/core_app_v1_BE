@@ -17,7 +17,7 @@
 ### TRƯỚC mỗi task
 Gọi `memory_smart_search` với keywords cụ thể liên quan đến task (feature name, file, module):
 ```
-memory_smart_search(query: "kanban task-comments nvqs_v1_be", limit: 5)
+memory_smart_search(query: "kanban task-comments uhs_core_app_v1_be", limit: 5)
 ```
 Không dùng `memory_recall` với query chung chung — nó dùng semantic search, dễ miss.
 
@@ -28,19 +28,19 @@ memory_save(
   type: "fact",           // fact | pattern | architecture | bug | workflow
   content: "<Mô tả task đã làm, quyết định kỹ thuật, kết quả, lưu ý>",
   concepts: [
-    "nvqs_v1_be",             // LUÔN có tag project
+    "uhs_core_app_v1_be",             // LUÔN có tag project
     "<feature-name>",     // tên feature chính
     "<module>",           // module liên quan
     "<keyword-phụ>"       // thêm keyword giúp tìm kiếm
   ],
   files: [
-    "F:\\nodejs_codes\\nvqs\\nvqs_v1_be\\...",   // full path 
+    "F:\\nodejs_codes\\uhs_core_app_v1\\uhs_core_app_v1_be\\...",   // full path 
   ]
 )
 ```
 
 ### Quy tắc đặt concepts (quan trọng nhất)
-- **Luôn có** `"nvqs_v1_be"` để phân biệt với project khác
+- **Luôn có** `"uhs_core_app_v1_be"` để phân biệt với project khác
 - **Tên feature** bằng tiếng Anh, dùng kebab-case: `"task-comments"`, `"kanban-board"`
 - **Module backend/frontend**: `"task"`, `"project"`, `"auth"`, `"kanban"`, `"board"`
 - **Loại thay đổi**: `"api-endpoint"`, `"database-schema"`, `"ui-component"`, `"bug-fix"`
