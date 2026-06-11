@@ -1,12 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getBaseDirectory } from 'src/common/helpers';
+import { getBaseDirectory, isEnabledEnvValue } from 'src/common/helpers';
 
 @Injectable()
 export class TaskService {
-  constructor() {}
+  constructor(private readonly configService: ConfigService) {}
 
   private readonly logger = new Logger(TaskService.name);
 
@@ -15,6 +16,10 @@ export class TaskService {
     waitForCompletion: true,
   })
   cleanTempFiles() {
+    if (!isEnabledEnvValue(this.configService.get('ENABLE_CRON'))) {
+      this.logger.debug('Clean temp files cron is disabled');
+      return;
+    }
     // Logic to clean temporary files after 7 days
     const TempFilesDirectory = path.join(getBaseDirectory(), 'uploads', 'temp');
     if (fs.existsSync(TempFilesDirectory)) {

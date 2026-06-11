@@ -6,6 +6,7 @@ PORT=3000
 FALLBACK_LANGUAGE=vi
 TZ=Asia/Ho_Chi_Minh
 REQUEST_BODY_LIMIT=50mb
+ENABLE_CRON=false
 
 # Database
 DB_HOST=postgresql

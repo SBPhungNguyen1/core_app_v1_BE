@@ -210,10 +210,12 @@ Startup của app không chạy full sync ngay lập tức. Muốn có dữ li�
 chạy script thủ công hoặc cấu hình webhook từ MinIO ngoài.
 
 Ngoài webhook realtime, backend có cron `external_node_sync` chạy hằng ngày lúc
-01:00 theo timezone của process (`TZ` trong env). Cron này enqueue job
-`sync_all` vào queue `external_node_sync` để scan lại toàn bộ bucket whitelist,
-đối soát metadata và tự đánh dấu inactive những node không còn hợp lệ trên MinIO
-ngoài. Job scan vẫn được xử lý bởi BullMQ consumer như các job sync khác.
+01:00 theo timezone của process (`TZ` trong env). Cron chỉ enqueue khi
+`ENABLE_CRON=true`; khi deploy nhiều instance, chỉ bật biến này trên một
+instance/process chạy cron. Cron enqueue job `sync_all` vào queue
+`external_node_sync` để scan lại toàn bộ bucket whitelist, đối soát metadata và
+tự đánh dấu inactive những node không còn hợp lệ trên MinIO ngoài. Job scan vẫn
+được xử lý bởi BullMQ consumer như các job sync khác.
 
 ## 6. Sync khi tạo user từ Keycloak
 

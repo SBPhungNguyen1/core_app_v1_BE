@@ -10,8 +10,7 @@ module.exports = {
       max_memory_restart: '512M',
       env: {
         NODE_ENV: 'development',
-        HOST: 'localhost',
-        PORT: 3000,
+        ENABLE_CRON: true
       },
       error_file: 'logs/pm2-error.log',
       out_file: 'logs/pm2-out.log',

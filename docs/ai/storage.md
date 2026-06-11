@@ -39,6 +39,7 @@ Both providers implement `StorageClient`:
 - `GET /nodes/trash` lists current-user trash root items that were deleted within the 30-day retention window. Descendants whose parent is also in trash are hidden from this list. Optional filters: `storage_provider_id`, `type`, `name`, plus paging/sort. Allowed trash sort fields include `deleted_at`.
 - `POST /nodes/trash/restore` restores trash items by ids. Folder restore also restores deleted descendants still within retention. If a restored item's parent is still in trash and is not restored in the same batch, the item is restored to root.
 - `DELETE /nodes/trash/permanent` permanently deletes selected trash items and their deleted descendants immediately, including deleted descendants that are already outside the 30-day list window but have not yet been cleaned by the cron job.
+- Scheduled cleanup cron handlers run only when `ENABLE_CRON=true`. When deploying multiple app instances, enable it on only one cron-designated instance/process.
 - `DELETE /nodes/trash/empty` permanently deletes all current-user trash items still within retention, optionally filtered by `storage_provider_id`.
 - `PUT /nodes/:id/move` moves a file/folder to another folder or root in the same storage provider.
 - `POST /nodes/:id/copy` copies a file/folder to another folder or root in the same storage provider. Shared nodes can only be copied into an editable destination folder; root copy is owner-only.

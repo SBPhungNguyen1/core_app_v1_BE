@@ -3,7 +3,12 @@ jest.mock('uuid', () => ({
 }));
 
 import { DATE_F_ISO } from './constants';
-import { isValidDate, parseDateRange, strToDate } from './helpers';
+import {
+  isEnabledEnvValue,
+  isValidDate,
+  parseDateRange,
+  strToDate,
+} from './helpers';
 
 describe('date helpers', () => {
   it('parses Vietnamese date ranges with day before month', () => {
@@ -18,5 +23,21 @@ describe('date helpers', () => {
     expect(isValidDate('01/06/2026')).toBe(true);
     expect(strToDate('05/06/2026')?.format(DATE_F_ISO)).toBe('2026-06-05');
     expect(isValidDate('31/02/2026')).toBe(false);
+  });
+});
+
+describe('env helpers', () => {
+  it('treats true-like env values as enabled', () => {
+    expect(isEnabledEnvValue(true)).toBe(true);
+    expect(isEnabledEnvValue('true')).toBe(true);
+    expect(isEnabledEnvValue('TRUE')).toBe(true);
+    expect(isEnabledEnvValue('1')).toBe(true);
+  });
+
+  it('treats false-like or missing env values as disabled', () => {
+    expect(isEnabledEnvValue(false)).toBe(false);
+    expect(isEnabledEnvValue('false')).toBe(false);
+    expect(isEnabledEnvValue('0')).toBe(false);
+    expect(isEnabledEnvValue(undefined)).toBe(false);
   });
 });

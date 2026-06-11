@@ -17,6 +17,17 @@ export const throwError = (message: string): never => {
   throw new BadRequestException(message);
 };
 
+export const isEnabledEnvValue = (value: unknown): boolean => {
+  if (value === true) {
+    return true;
+  }
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'true' || normalized === '1';
+};
+
 export const hashPassword = async (password: string): Promise<string> => {
   const salt = await bcrypt.genSalt(10);
   return bcrypt.hash(password, salt);
