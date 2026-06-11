@@ -1,7 +1,7 @@
 module.exports = {
   apps: [
     {
-      name: 'nvqs_v1_be',
+      name: 'uhs_core_app_v1_be',
       script: 'dist/main.js',
       instances: 1,
       exec_mode: 'fork',

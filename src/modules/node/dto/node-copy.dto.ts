@@ -17,6 +17,13 @@ export class NodeCopyDto {
 
   @ApiProperty({ example: '' })
   @ApiPropertyOptional()
+  @ValidateIfNotEmpty('storage_provider_id')
+  @IsOptional()
+  @IsUUID('4')
+  storage_provider_id?: string;
+
+  @ApiProperty({ example: '' })
+  @ApiPropertyOptional()
   @IsOptional()
   @IsString()
   @MaxLength(255)

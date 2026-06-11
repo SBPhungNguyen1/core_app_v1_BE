@@ -9,7 +9,13 @@ jest.mock('src/common/helpers', () => ({
     throw new BadRequestException(message);
   },
   getPagination: async (
-    builder: { orderBy: jest.Mock; skip: jest.Mock; take: jest.Mock; getManyAndCount: jest.Mock; getMany: jest.Mock },
+    builder: {
+      orderBy: jest.Mock;
+      skip: jest.Mock;
+      take: jest.Mock;
+      getManyAndCount: jest.Mock;
+      getMany: jest.Mock;
+    },
     page: number,
     limit: number,
     orderBy: string,
@@ -51,11 +57,13 @@ const provider = {
   created_by: user.id,
 };
 
-function createBuilder(options: {
-  exists?: boolean;
-  many?: unknown[];
-  manyAndCount?: [unknown[], number];
-} = {}) {
+function createBuilder(
+  options: {
+    exists?: boolean;
+    many?: unknown[];
+    manyAndCount?: [unknown[], number];
+  } = {},
+) {
   return {
     leftJoinAndSelect: jest.fn().mockReturnThis(),
     leftJoin: jest.fn().mockReturnThis(),
@@ -101,6 +109,13 @@ describe('NodeService', () => {
     moveNode: jest.Mock;
     copyNode: jest.Mock;
     deleteNode: jest.Mock;
+  };
+  let spiceDbService: {
+    syncNodeRelationships: jest.Mock;
+    deleteNodeRelationships: jest.Mock;
+    deleteNodeParentRelation: jest.Mock;
+    touchNodeParentRelation: jest.Mock;
+    checkNodePermission: jest.Mock;
   };
   let idCounter: number;
 
@@ -159,6 +174,13 @@ describe('NodeService', () => {
       }),
       deleteNode: jest.fn(),
     };
+    spiceDbService = {
+      syncNodeRelationships: jest.fn().mockResolvedValue(undefined),
+      deleteNodeRelationships: jest.fn().mockResolvedValue(undefined),
+      deleteNodeParentRelation: jest.fn().mockResolvedValue(undefined),
+      touchNodeParentRelation: jest.fn().mockResolvedValue(undefined),
+      checkNodePermission: jest.fn().mockResolvedValue(true),
+    };
     jest.mocked(createStorageClient).mockReturnValue(storageClient as never);
 
     const module: TestingModule = await Test.createTestingModule({
@@ -184,6 +206,7 @@ describe('NodeService', () => {
             nodeRepo as never,
             storageProviderService as never,
             { t: jest.fn((key: string) => key) } as never,
+            spiceDbService as never,
           ),
       })
       .compile();
@@ -205,6 +228,63 @@ describe('NodeService', () => {
     expect(item.type).toBe('folder');
     expect(item.is_root).toBe(1);
     expect(item.path).toBe('node_1');
+    expect(spiceDbService.syncNodeRelationships).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'node-1', path: 'node_1' }),
+      { syncOwner: true },
+    );
+  });
+
+  it('creates a folder inside a shared folder with parent inheritance only', async () => {
+    const parent = {
+      id: 'parent-1',
+      name: 'Shared',
+      type: 'folder',
+      path: 'parent_1',
+      depth: 0,
+      storage_key: 'Shared/',
+      storage_provider: provider,
+      created_by: 'owner-2',
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(parent);
+    storageClient.createFolder.mockResolvedValueOnce({
+      key: 'Shared/Documents/',
+      name: 'Documents',
+      type: 'folder',
+      size: 0,
+    });
+
+    const item = await service.createFolder(
+      { name: 'Documents', parent_id: parent.id },
+      user as never,
+    );
+
+    expect(spiceDbService.checkNodePermission).toHaveBeenCalledWith(
+      parent.id,
+      user.id,
+      'edit',
+    );
+    expect(storageClient.createFolder).toHaveBeenCalledWith({
+      name: 'Documents',
+      parentKey: 'Shared/',
+    });
+    expect(item.path).toBe('parent_1.node_1');
+    expect(spiceDbService.syncNodeRelationships).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'node-1', parent }),
+      { syncOwner: false },
+    );
+  });
+
+  it('rolls back created folder storage when SpiceDB sync fails', async () => {
+    spiceDbService.syncNodeRelationships.mockRejectedValueOnce(
+      new Error('spicedb failed'),
+    );
+
+    await expect(
+      service.createFolder({ name: 'Documents' }, user as never),
+    ).rejects.toThrow('spicedb failed');
+
+    expect(nodeRepo.manager.transaction).toHaveBeenCalled();
+    expect(storageClient.deleteNode).toHaveBeenCalledWith('Documents/');
   });
 
   it('limits parent and storage provider fields in list results', async () => {
@@ -342,9 +422,12 @@ describe('NodeService', () => {
       user as never,
     );
 
-    expect(builder.where).toHaveBeenCalledWith('node.created_by = :created_by', {
-      created_by: user.id,
-    });
+    expect(builder.where).toHaveBeenCalledWith(
+      'node.created_by = :created_by',
+      {
+        created_by: user.id,
+      },
+    );
     expect(builder.andWhere).toHaveBeenCalledWith('node.is_deleted = 1');
     expect(builder.andWhere).toHaveBeenCalledWith(
       'node.deleted_at >= :deleted_at',
@@ -389,6 +472,11 @@ describe('NodeService', () => {
 
     const result = await service.detail('node-1', user as never);
 
+    expect(spiceDbService.checkNodePermission).toHaveBeenCalledWith(
+      'node-1',
+      user.id,
+      'view',
+    );
     expect(result.parent).toEqual({
       id: 'parent-1',
       name: 'Parent',
@@ -422,6 +510,44 @@ describe('NodeService', () => {
     });
     expect(item.extension).toBe('txt');
     expect(item.checksum).toBe('etag');
+  });
+
+  it('uploads a file into a shared folder when the user has edit permission', async () => {
+    const parent = {
+      id: 'parent-1',
+      name: 'Shared',
+      type: 'folder',
+      path: 'parent_1',
+      depth: 0,
+      storage_key: 'Shared/',
+      storage_provider: provider,
+      created_by: 'owner-2',
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(parent);
+
+    await service.uploadFile(
+      { parent_id: parent.id },
+      {
+        originalname: 'hello.txt',
+        mimetype: 'text/plain',
+        size: 5,
+        buffer: Buffer.from('hello'),
+      } as Express.Multer.File,
+      user as never,
+    );
+
+    expect(spiceDbService.checkNodePermission).toHaveBeenCalledWith(
+      parent.id,
+      user.id,
+      'edit',
+    );
+    expect(storageClient.uploadFile).toHaveBeenCalledWith(
+      expect.objectContaining({ parentKey: 'Shared/' }),
+    );
+    expect(spiceDbService.syncNodeRelationships).toHaveBeenCalledWith(
+      expect.objectContaining({ parent }),
+      { syncOwner: false },
+    );
   });
 
   it('removes created folder storage when folder DB save fails', async () => {
@@ -462,6 +588,27 @@ describe('NodeService', () => {
     expect(storageClient.deleteNode).toHaveBeenCalledWith('hello.txt');
   });
 
+  it('rolls back uploaded file storage when SpiceDB sync fails', async () => {
+    spiceDbService.syncNodeRelationships.mockRejectedValueOnce(
+      new Error('spicedb failed'),
+    );
+
+    await expect(
+      service.uploadFile(
+        {},
+        {
+          originalname: 'hello.txt',
+          mimetype: 'text/plain',
+          size: 5,
+          buffer: Buffer.from('hello'),
+        } as Express.Multer.File,
+        user as never,
+      ),
+    ).rejects.toThrow('spicedb failed');
+
+    expect(storageClient.deleteNode).toHaveBeenCalledWith('hello.txt');
+  });
+
   it('rejects duplicate names in the same folder and provider', async () => {
     nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: true }));
 
@@ -496,9 +643,9 @@ describe('NodeService', () => {
       storage_provider: provider,
     });
 
-    await expect(service.download('node-1', user as never)).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(
+      service.download('node-1', user as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
     expect(storageClient.getFileStream).not.toHaveBeenCalled();
   });
 
@@ -516,18 +663,44 @@ describe('NodeService', () => {
       path: 'node_1.node_2',
       is_deleted: 0,
       storage_provider: provider,
+      created_by: 'editor-2',
     };
+    const descendantsBuilder = createBuilder({ many: [child] });
     nodeRepo.find.mockResolvedValue([folder]);
-    nodeRepo.createQueryBuilder.mockReturnValueOnce(
-      createBuilder({ many: [child] }),
-    );
+    nodeRepo.createQueryBuilder.mockReturnValueOnce(descendantsBuilder);
 
     await service.delete(['node-1'], user as never);
 
     expect(folder.is_deleted).toBe(1);
     expect(child.is_deleted).toBe(1);
+    expect(descendantsBuilder.where).toHaveBeenCalledWith('1 = 1');
     expect(storageClient.deleteNode).not.toHaveBeenCalled();
     expect(nodeRepo.save).toHaveBeenCalledWith([folder, child]);
+  });
+
+  it('rejects restore when SpiceDB sync fails inside the transaction', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      name: 'Documents',
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_by: user.id,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      parent: null,
+      storage_provider: provider,
+    };
+    nodeRepo.find.mockResolvedValueOnce([folder]);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+    spiceDbService.syncNodeRelationships.mockRejectedValueOnce(
+      new Error('spicedb failed'),
+    );
+
+    await expect(
+      service.restoreTrash(['node-1'], user as never),
+    ).rejects.toThrow('spicedb failed');
+    expect(nodeRepo.manager.transaction).toHaveBeenCalled();
   });
 
   it('restores trash nodes and descendants', async () => {
@@ -606,6 +779,10 @@ describe('NodeService', () => {
     expect(child.is_root).toBe(1);
     expect(child.depth).toBe(0);
     expect(child.path).toBe('node_1');
+    expect(spiceDbService.syncNodeRelationships).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'node-1', parent: null }),
+      { previousParentId: 'parent-1' },
+    );
   });
 
   it('rejects restore when an active node has the same name in the target scope', async () => {
@@ -676,6 +853,7 @@ describe('NodeService', () => {
       storage_key: 'Documents/',
       storage_provider: provider,
       parent: null,
+      created_by: user.id,
     };
     const targetParent = {
       id: 'node-3',
@@ -719,6 +897,143 @@ describe('NodeService', () => {
     expect(child.storage_key).toBe('Archive/Documents/hello.txt');
   });
 
+  it('syncs SpiceDB parent relation when moving between shared folders', async () => {
+    const oldParent = {
+      id: 'node-old-parent',
+      type: 'folder',
+      name: 'Old',
+      path: 'node_old_parent',
+      depth: 0,
+      storage_key: 'Old/',
+      storage_provider: provider,
+    };
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      name: 'Documents',
+      path: 'node_old_parent.node_1',
+      depth: 1,
+      storage_key: 'Old/Documents/',
+      storage_provider: provider,
+      parent: oldParent,
+      created_by: 'owner-2',
+    };
+    const targetParent = {
+      id: 'node-new-parent',
+      type: 'folder',
+      name: 'Archive',
+      path: 'node_new_parent',
+      depth: 0,
+      storage_key: 'Archive/',
+      storage_provider: provider,
+    };
+    nodeRepo.findOne
+      .mockResolvedValueOnce(folder)
+      .mockResolvedValueOnce(targetParent);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+    storageClient.moveNode.mockResolvedValueOnce({
+      key: 'Archive/Documents/',
+      name: 'Documents',
+      type: 'folder',
+    });
+
+    await service.move(
+      'node-1',
+      { parent_id: targetParent.id },
+      user as never,
+    );
+
+    expect(spiceDbService.checkNodePermission).toHaveBeenCalledWith(
+      folder.id,
+      user.id,
+      'edit',
+    );
+    expect(spiceDbService.checkNodePermission).toHaveBeenCalledWith(
+      targetParent.id,
+      user.id,
+      'edit',
+    );
+    expect(spiceDbService.syncNodeRelationships).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'node-1', parent: targetParent }),
+      { previousParentId: oldParent.id },
+    );
+  });
+
+  it('rejects moving a shared node to user root', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      name: 'Documents',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      parent: null,
+      created_by: 'owner-2',
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(folder);
+
+    await expect(service.move('node-1', {}, user as never)).rejects.toThrow(
+      'Permission denied',
+    );
+    expect(storageClient.moveNode).not.toHaveBeenCalled();
+  });
+
+  it('rolls provider move back when SpiceDB sync fails', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      name: 'Documents',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      parent: null,
+      created_by: user.id,
+    };
+    const targetParent = {
+      id: 'node-3',
+      type: 'folder',
+      name: 'Archive',
+      path: 'node_3',
+      depth: 0,
+      storage_key: 'Archive/',
+      storage_provider: provider,
+    };
+    nodeRepo.findOne
+      .mockResolvedValueOnce(folder)
+      .mockResolvedValueOnce(targetParent);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+    storageClient.moveNode
+      .mockResolvedValueOnce({
+        key: 'Archive/Documents/',
+        name: 'Documents',
+        type: 'folder',
+      })
+      .mockResolvedValueOnce({
+        key: 'Documents/',
+        name: 'Documents',
+        type: 'folder',
+      });
+    spiceDbService.syncNodeRelationships.mockRejectedValueOnce(
+      new Error('spicedb failed'),
+    );
+
+    await expect(
+      service.move('node-1', { parent_id: 'node-3' }, user as never),
+    ).rejects.toThrow('spicedb failed');
+    expect(storageClient.moveNode).toHaveBeenNthCalledWith(2, {
+      key: 'Archive/Documents/',
+      name: 'Documents',
+      type: 'folder',
+      destinationParentKey: undefined,
+    });
+    expect(spiceDbService.deleteNodeParentRelation).toHaveBeenCalledWith(
+      'node-1',
+      'node-3',
+    );
+  });
+
   it('rolls provider move back when move DB save fails', async () => {
     const folder = {
       id: 'node-1',
@@ -729,6 +1044,7 @@ describe('NodeService', () => {
       storage_key: 'Documents/',
       storage_provider: provider,
       parent: null,
+      created_by: user.id,
     };
     const targetParent = {
       id: 'node-3',
@@ -777,6 +1093,7 @@ describe('NodeService', () => {
       storage_key: 'Documents/',
       storage_provider: provider,
       parent: null,
+      created_by: user.id,
     };
     const targetParent = {
       id: 'node-3',
@@ -839,6 +1156,7 @@ describe('NodeService', () => {
       storage_key: 'hello.txt',
       storage_provider: provider,
       parent: null,
+      created_by: user.id,
     };
     const targetParent = {
       id: 'node-3',
@@ -849,7 +1167,9 @@ describe('NodeService', () => {
       storage_key: 'Other/',
       storage_provider: otherProvider,
     };
-    nodeRepo.findOne.mockResolvedValueOnce(file).mockResolvedValueOnce(targetParent);
+    nodeRepo.findOne
+      .mockResolvedValueOnce(file)
+      .mockResolvedValueOnce(targetParent);
 
     await expect(
       service.move('node-1', { parent_id: 'node-3' }, user as never),
@@ -867,8 +1187,11 @@ describe('NodeService', () => {
       storage_key: 'Documents/',
       storage_provider: provider,
       parent: null,
+      created_by: user.id,
     };
-    nodeRepo.findOne.mockResolvedValueOnce(folder).mockResolvedValueOnce(folder);
+    nodeRepo.findOne
+      .mockResolvedValueOnce(folder)
+      .mockResolvedValueOnce(folder);
 
     await expect(
       service.move('node-1', { parent_id: 'node-1' }, user as never),
@@ -886,6 +1209,7 @@ describe('NodeService', () => {
       storage_key: 'Documents/',
       storage_provider: provider,
       parent: null,
+      created_by: user.id,
     };
     const descendant = {
       id: 'node-2',
@@ -917,6 +1241,7 @@ describe('NodeService', () => {
       storage_key: 'Documents/',
       storage_provider: provider,
       parent: null,
+      created_by: user.id,
     };
     const child = {
       id: 'node-2',
@@ -965,6 +1290,84 @@ describe('NodeService', () => {
     expect(copied.name).toBe('Documents Copy');
   });
 
+  it('copies a shared file into a shared folder with parent inheritance only', async () => {
+    const file = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'hello.txt',
+      storage_provider: provider,
+      parent: null,
+      created_by: 'owner-2',
+      mime_type: 'text/plain',
+      size: 5,
+    };
+    const targetParent = {
+      id: 'node-3',
+      type: 'folder',
+      name: 'Shared',
+      path: 'node_3',
+      depth: 0,
+      storage_key: 'Shared/',
+      storage_provider: provider,
+      created_by: 'owner-3',
+    };
+    nodeRepo.findOne
+      .mockResolvedValueOnce(file)
+      .mockResolvedValueOnce(targetParent);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+    storageClient.copyNode.mockResolvedValueOnce({
+      key: 'Shared/hello.txt',
+      name: 'hello.txt',
+      type: 'file',
+      size: 5,
+    });
+
+    const copied = await service.copy(
+      'node-1',
+      { parent_id: targetParent.id },
+      user as never,
+    );
+
+    expect(storageClient.copyNode).toHaveBeenCalledWith({
+      key: 'hello.txt',
+      name: 'hello.txt',
+      type: 'file',
+      destinationParentKey: 'Shared/',
+    });
+    expect(copied.path).toBe('node_3.node_1');
+    expect(spiceDbService.syncNodeRelationships).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'node-1', parent: targetParent }),
+      { syncOwner: false },
+    );
+  });
+
+  it('removes copied storage nodes when SpiceDB sync fails', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      name: 'Documents',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      parent: null,
+      created_by: user.id,
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(folder);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+    spiceDbService.syncNodeRelationships.mockRejectedValueOnce(
+      new Error('spicedb failed'),
+    );
+
+    await expect(
+      service.copy('node-1', { name: 'Documents Copy' }, user as never),
+    ).rejects.toThrow('spicedb failed');
+    expect(storageClient.deleteNode).toHaveBeenCalledWith('Documents-copy/');
+  });
+
   it('removes copied storage nodes when copy DB save fails', async () => {
     const folder = {
       id: 'node-1',
@@ -975,6 +1378,7 @@ describe('NodeService', () => {
       storage_key: 'Documents/',
       storage_provider: provider,
       parent: null,
+      created_by: user.id,
     };
     nodeRepo.findOne.mockResolvedValueOnce(folder);
     nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
@@ -1002,6 +1406,7 @@ describe('NodeService', () => {
       storage_key: 'Documents/',
       storage_provider: provider,
       parent: null,
+      created_by: user.id,
     };
     const firstChild = {
       id: 'node-2',
@@ -1056,6 +1461,14 @@ describe('NodeService', () => {
       2,
       'Documents Copy/',
     );
+    expect(spiceDbService.deleteNodeRelationships).toHaveBeenNthCalledWith(
+      1,
+      'node-1',
+    );
+    expect(spiceDbService.deleteNodeRelationships).toHaveBeenNthCalledWith(
+      2,
+      'node-2',
+    );
   });
 
   it('rejects copying a node to a parent in another provider', async () => {
@@ -1079,10 +1492,58 @@ describe('NodeService', () => {
       storage_key: 'Other/',
       storage_provider: otherProvider,
     };
-    nodeRepo.findOne.mockResolvedValueOnce(file).mockResolvedValueOnce(targetParent);
+    nodeRepo.findOne
+      .mockResolvedValueOnce(file)
+      .mockResolvedValueOnce(targetParent);
 
     await expect(
       service.copy('node-1', { parent_id: 'node-3' }, user as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(storageClient.copyNode).not.toHaveBeenCalled();
+  });
+
+  it('rejects copying a shared node to user root', async () => {
+    const file = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'hello.txt',
+      storage_provider: provider,
+      parent: null,
+      created_by: 'owner-2',
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(file);
+
+    await expect(
+      service.copy('node-1', { name: 'hello copy.txt' }, user as never),
+    ).rejects.toThrow('Permission denied');
+    expect(storageClient.copyNode).not.toHaveBeenCalled();
+  });
+
+  it('rejects copying a node to user root in another provider', async () => {
+    const otherProvider = { ...provider, id: 'provider-2' };
+    const file = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'hello.txt',
+      storage_provider: provider,
+      parent: null,
+      created_by: user.id,
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(file);
+    storageProviderService.findMyOneById.mockResolvedValueOnce(otherProvider);
+
+    await expect(
+      service.copy(
+        'node-1',
+        { name: 'hello copy.txt', storage_provider_id: otherProvider.id },
+        user as never,
+      ),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(storageClient.copyNode).not.toHaveBeenCalled();
   });
@@ -1116,6 +1577,45 @@ describe('NodeService', () => {
     await expect(
       service.rename('node-1', { name: 'renamed.txt' }, user as never),
     ).rejects.toThrow('db failed');
+    expect(storageClient.moveNode).toHaveBeenNthCalledWith(2, {
+      key: 'renamed.txt',
+      name: 'hello.txt',
+      type: 'file',
+      destinationParentKey: undefined,
+    });
+  });
+
+  it('rolls provider rename back when SpiceDB sync fails', async () => {
+    const file = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'hello.txt',
+      storage_provider: provider,
+      parent: null,
+    };
+    nodeRepo.findOne.mockResolvedValueOnce(file);
+    nodeRepo.getBuilder.mockReturnValueOnce(createBuilder({ exists: false }));
+    storageClient.moveNode
+      .mockResolvedValueOnce({
+        key: 'renamed.txt',
+        name: 'renamed.txt',
+        type: 'file',
+      })
+      .mockResolvedValueOnce({
+        key: 'hello.txt',
+        name: 'hello.txt',
+        type: 'file',
+      });
+    spiceDbService.syncNodeRelationships.mockRejectedValueOnce(
+      new Error('spicedb failed'),
+    );
+
+    await expect(
+      service.rename('node-1', { name: 'renamed.txt' }, user as never),
+    ).rejects.toThrow('spicedb failed');
     expect(storageClient.moveNode).toHaveBeenNthCalledWith(2, {
       key: 'renamed.txt',
       name: 'hello.txt',
@@ -1293,9 +1793,12 @@ describe('NodeService', () => {
       user as never,
     );
 
-    expect(builder.where).toHaveBeenCalledWith('node.created_by = :created_by', {
-      created_by: user.id,
-    });
+    expect(builder.where).toHaveBeenCalledWith(
+      'node.created_by = :created_by',
+      {
+        created_by: user.id,
+      },
+    );
     expect(builder.andWhere).toHaveBeenCalledWith(
       'storage_provider.id = :storage_provider_id',
       { storage_provider_id: provider.id },
@@ -1330,7 +1833,10 @@ describe('NodeService', () => {
     nodeRepo.getBuilder.mockReturnValueOnce(trashBuilder);
     nodeRepo.createQueryBuilder.mockReturnValueOnce(descendantsBuilder);
 
-    await service.emptyTrash({ storage_provider_id: provider.id }, user as never);
+    await service.emptyTrash(
+      { storage_provider_id: provider.id },
+      user as never,
+    );
 
     expect(descendantsBuilder.andWhere).toHaveBeenCalledWith(
       'node.is_deleted = 1',
@@ -1353,7 +1859,9 @@ describe('NodeService', () => {
       deleted_at: new Date('2026-05-10T00:00:00.000Z'),
     };
     nodeRepo.find.mockResolvedValueOnce([deletedFile]);
-    storageClient.deleteNode.mockRejectedValueOnce(new Error('provider failed'));
+    storageClient.deleteNode.mockRejectedValueOnce(
+      new Error('provider failed'),
+    );
 
     await service.cleanDeletedNodes();
 
@@ -1482,5 +1990,25 @@ describe('NodeService', () => {
 
     expect(nodeRepo.delete).toHaveBeenNthCalledWith(1, ['node-2']);
     expect(nodeRepo.delete).toHaveBeenNthCalledWith(2, ['node-1']);
+  });
+
+  it('keeps DB cleanup rows when SpiceDB relationship deletion fails', async () => {
+    const deletedFile = {
+      id: 'node-1',
+      type: 'file',
+      storage_key: 'old.txt',
+      storage_provider: provider,
+      is_deleted: 1,
+      deleted_at: new Date('2026-05-10T00:00:00.000Z'),
+      depth: 0,
+    };
+    nodeRepo.find.mockResolvedValueOnce([deletedFile]);
+    spiceDbService.deleteNodeRelationships.mockRejectedValueOnce(
+      new Error('spicedb failed'),
+    );
+
+    await expect(service.cleanDeletedNodes()).rejects.toThrow('spicedb failed');
+    expect(storageClient.deleteNode).not.toHaveBeenCalled();
+    expect(nodeRepo.delete).not.toHaveBeenCalled();
   });
 });

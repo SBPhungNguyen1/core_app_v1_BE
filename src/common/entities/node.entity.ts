@@ -10,6 +10,7 @@ import {
 import { BaseEntity } from '../base/base.entity';
 import type { StorageMetadata } from '../storage';
 import { StorageProviderEntity } from './storage-provider.entity';
+import { NodeShareEntity } from './node-share.entity';
 
 export type NodeType = 'folder' | 'file';
 
@@ -76,4 +77,7 @@ export class NodeEntity extends BaseEntity {
   @JoinColumn({ name: 'storage_provider_id' })
   @Index('idx_nodes_storage_provider_id')
   storage_provider!: StorageProviderEntity | null;
+
+  @OneToMany(() => NodeShareEntity, (share) => share.node)
+  shares!: NodeShareEntity[];
 }

@@ -7,6 +7,12 @@ import { UserEntity } from 'src/common/entities/user.entity';
 import { ShareService } from '../share/share.service';
 import { RoleService } from '../role/role.service';
 import { RoleEntity } from 'src/common/entities/role.entity';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
+import {
+  QUEUE_JOB_SYNC_EXTERNAL_NODES_USER,
+  QUEUE_NAME_EXTERNAL_NODE_SYNC,
+} from 'src/common/constants';
 
 @Injectable()
 export class UserService {
@@ -15,6 +21,8 @@ export class UserService {
     private readonly roleService: RoleService,
     private readonly i18n: I18nService,
     private readonly shareService: ShareService,
+    @InjectQueue(QUEUE_NAME_EXTERNAL_NODE_SYNC)
+    private readonly externalNodeSyncQueue: Queue,
   ) {}
 
   getUserRepository() {
@@ -107,6 +115,7 @@ export class UserService {
     role: RoleEntity;
   }) {
     let user = await this.userRepo.findOneById(data.sub);
+    const isNewUser = !user;
     if (!user) {
       user = this.userRepo.create({
         id: data.sub,
@@ -124,6 +133,18 @@ export class UserService {
       }
     }
     await this.userRepo.save(user);
+    if (isNewUser) {
+      // New user created, trigger external node sync for this user
+      await this.externalNodeSyncQueue.add(
+        QUEUE_JOB_SYNC_EXTERNAL_NODES_USER,
+        { userId: user.id },
+        {
+          jobId: `${QUEUE_JOB_SYNC_EXTERNAL_NODES_USER}:${user.id}`,
+          removeOnComplete: true,
+          removeOnFail: false,
+        },
+      );
+    }
     return user;
   }
 }

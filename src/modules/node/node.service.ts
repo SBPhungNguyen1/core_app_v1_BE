@@ -24,6 +24,14 @@ import { NodeRenameDto } from './dto/node-rename.dto';
 import { NodeTrashListDto } from './dto/node-trash-list.dto';
 import { NodeEmptyTrashDto } from './dto/node-empty-trash.dto';
 import { NodeInfoDto } from './dto/node-info.dto';
+import { SpiceDbService } from 'src/spicedb/spicedb.service';
+import { SpiceDbNodePermission } from 'src/spicedb/spicedb.types';
+
+interface NodeParentRelationshipSnapshot {
+  nodeId: string;
+  previousParentId: string | null;
+  currentParentId: string | null;
+}
 
 @Injectable()
 export class NodeService {
@@ -31,6 +39,7 @@ export class NodeService {
     private readonly nodeRepo: NodeRepository,
     private readonly storageProviderService: StorageProviderService,
     private readonly i18n: I18nService,
+    private readonly spiceDbService: SpiceDbService,
   ) {}
 
   private readonly logger = new Logger(NodeService.name);
@@ -117,7 +126,7 @@ export class NodeService {
   }
 
   async detail(id: string, user: UserEntity) {
-    const item = await this.findActiveNode(id, user);
+    const item = await this.findActiveNodeByPermission(id, user, 'view');
     return this.toNodeResponse(item);
   }
 
@@ -160,6 +169,7 @@ export class NodeService {
       data.parent_id,
       data.storage_provider_id,
       user,
+      'edit',
     );
     await this.ensureNameAvailable(
       name,
@@ -177,6 +187,7 @@ export class NodeService {
       parentKey: this.getStorageParentKey(target.parent),
     });
 
+    const createdNodeIds: string[] = [];
     try {
       const item = await this.withNodeTransaction(async (nodeRepo) => {
         const created = nodeRepo.create({
@@ -199,10 +210,15 @@ export class NodeService {
         await nodeRepo.save(created);
         created.path = this.buildNodePath(created, target.parent);
         await nodeRepo.save(created);
+        createdNodeIds.push(created.id);
+        await this.syncNodeRelationships(created, undefined, {
+          syncOwner: !target.parent,
+        });
         return created;
       });
       return this.toNodeResponse(item);
     } catch (error) {
+      await this.deleteSpiceDbRelationshipsQuietly(createdNodeIds);
       await this.deleteStorageNodeQuietly(storageClient, storageInfo.key);
       throw error;
     }
@@ -218,6 +234,7 @@ export class NodeService {
       data.parent_id,
       data.storage_provider_id,
       user,
+      'edit',
     );
     await this.ensureNameAvailable(
       name,
@@ -238,6 +255,7 @@ export class NodeService {
       mimeType: file.mimetype,
     });
 
+    const createdNodeIds: string[] = [];
     try {
       const item = await this.withNodeTransaction(async (nodeRepo) => {
         const created = nodeRepo.create({
@@ -260,17 +278,22 @@ export class NodeService {
         await nodeRepo.save(created);
         created.path = this.buildNodePath(created, target.parent);
         await nodeRepo.save(created);
+        createdNodeIds.push(created.id);
+        await this.syncNodeRelationships(created, undefined, {
+          syncOwner: !target.parent,
+        });
         return created;
       });
       return this.toNodeResponse(item);
     } catch (error) {
+      await this.deleteSpiceDbRelationshipsQuietly(createdNodeIds);
       await this.deleteStorageNodeQuietly(storageClient, storageInfo.key);
       throw error;
     }
   }
 
   async download(id: string, user: UserEntity) {
-    const item = await this.findActiveNode(id, user);
+    const item = await this.findActiveNodeByPermission(id, user, 'view');
     if (item.type !== 'file' || !item.storage_key || !item.storage_provider) {
       return throwError(this.i18n.t('index.invalid_', { args: { o: 'file' } }));
     }
@@ -287,7 +310,6 @@ export class NodeService {
     const items = await this.nodeRepo.find({
       where: {
         id: In(ids),
-        created_by: user.id,
         is_deleted: 0,
       },
       relations: { parent: true, storage_provider: true },
@@ -295,10 +317,14 @@ export class NodeService {
     if (items.length === 0) {
       return throwError(this.i18n.t('index.data_not_found'));
     }
+    for (const item of items) {
+      await this.requireNodePermission(item.id, user.id, 'delete');
+    }
 
     const descendants = await this.findActiveDescendants(
       items.filter((item) => item.type === 'folder'),
       user,
+      { ownerScoped: false },
     );
     const deletedAt = new Date();
     const allItems = this.uniqueNodes([...items, ...descendants]);
@@ -312,60 +338,79 @@ export class NodeService {
   }
 
   async restoreTrash(ids: string[], user: UserEntity) {
-    await this.withNodeTransaction(async (nodeRepo) => {
-      const items = await this.findTrashNodesByIds(ids, user, nodeRepo);
-      if (items.length === 0) {
-        return throwError(this.i18n.t('index.data_not_found'));
-      }
+    const parentSnapshots: NodeParentRelationshipSnapshot[] = [];
+    let syncStarted = false;
+    try {
+      await this.withNodeTransaction(async (nodeRepo) => {
+        const items = await this.findTrashNodesByIds(ids, user, nodeRepo);
+        if (items.length === 0) {
+          return throwError(this.i18n.t('index.data_not_found'));
+        }
 
-      const descendants = await this.findDeletedDescendants(
-        items.filter((item) => item.type === 'folder'),
-        user,
-        nodeRepo,
-      );
-      const allItems = this.uniqueNodes([...items, ...descendants]).sort(
-        (a, b) => a.depth - b.depth,
-      );
-      const batchIds = new Set(allItems.map((item) => item.id));
-      const itemById = new Map(allItems.map((item) => [item.id, item]));
-      const targetParents = new Map<string, NodeEntity | null>();
-
-      for (const item of allItems) {
-        const parent = item.parent?.id ? itemById.get(item.parent.id) : null;
-        const targetParent =
-          parent ?? (item.parent?.is_deleted === 0 ? item.parent : null);
-        targetParents.set(item.id, targetParent);
-        await this.ensureNameAvailable(
-          item.name,
-          item.type,
-          targetParent,
-          this.requireProvider(item),
+        const descendants = await this.findDeletedDescendants(
+          items.filter((item) => item.type === 'folder'),
           user,
-          item.id,
           nodeRepo,
         );
-      }
+        const allItems = this.uniqueNodes([...items, ...descendants]).sort(
+          (a, b) => a.depth - b.depth,
+        );
+        const batchIds = new Set(allItems.map((item) => item.id));
+        const itemById = new Map(allItems.map((item) => [item.id, item]));
+        const targetParents = new Map<string, NodeEntity | null>();
+        const previousParents = new Map(
+          allItems.map((item) => [item.id, item.parent?.id ?? null]),
+        );
 
-      this.ensureRestoreBatchNamesAvailable(allItems, targetParents);
-
-      for (const item of allItems) {
-        const parent = item.parent?.id ? itemById.get(item.parent.id) : null;
-        if (item.parent?.is_deleted === 1 && !batchIds.has(item.parent.id)) {
-          item.parent = null;
-        } else if (parent) {
-          item.parent = parent;
+        for (const item of allItems) {
+          const parent = item.parent?.id ? itemById.get(item.parent.id) : null;
+          const targetParent =
+            parent ?? (item.parent?.is_deleted === 0 ? item.parent : null);
+          targetParents.set(item.id, targetParent);
+          await this.ensureNameAvailable(
+            item.name,
+            item.type,
+            targetParent,
+            this.requireProvider(item),
+            user,
+            item.id,
+            nodeRepo,
+          );
         }
-        item.is_root = item.parent ? 0 : 1;
-        item.depth = item.parent ? item.parent.depth + 1 : 0;
-        item.path = this.buildNodePath(item, item.parent);
-        item.is_deleted = 0;
-        item.deleted_by = null;
-        item.deleted_at = null;
-        item.updated_by = user.id;
-      }
 
-      await nodeRepo.save(allItems);
-    });
+        this.ensureRestoreBatchNamesAvailable(allItems, targetParents);
+
+        for (const item of allItems) {
+          const parent = item.parent?.id ? itemById.get(item.parent.id) : null;
+          if (item.parent?.is_deleted === 1 && !batchIds.has(item.parent.id)) {
+            item.parent = null;
+          } else if (parent) {
+            item.parent = parent;
+          }
+          item.is_root = item.parent ? 0 : 1;
+          item.depth = item.parent ? item.parent.depth + 1 : 0;
+          item.path = this.buildNodePath(item, item.parent);
+          item.is_deleted = 0;
+          item.deleted_by = null;
+          item.deleted_at = null;
+          item.updated_by = user.id;
+          parentSnapshots.push({
+            nodeId: item.id,
+            previousParentId: previousParents.get(item.id) ?? null,
+            currentParentId: item.parent?.id ?? null,
+          });
+        }
+
+        await nodeRepo.save(allItems);
+        syncStarted = true;
+        await this.syncNodesRelationships(allItems, previousParents);
+      });
+    } catch (error) {
+      if (syncStarted) {
+        await this.restoreNodeParentRelationshipsQuietly(parentSnapshots);
+      }
+      throw error;
+    }
   }
 
   async permanentDeleteTrash(ids: string[], user: UserEntity) {
@@ -407,10 +452,13 @@ export class NodeService {
   }
 
   async move(id: string, data: NodeMoveDto, user: UserEntity) {
-    const item = await this.findActiveNode(id, user);
+    const item = await this.findActiveNodeByPermission(id, user, 'edit');
     const targetParent = data.parent_id
-      ? await this.findActiveFolder(data.parent_id, user)
+      ? await this.findActiveFolderByPermission(data.parent_id, user, 'edit')
       : null;
+    if (!targetParent && item.created_by !== user.id) {
+      return throwError('Permission denied');
+    }
     this.ensureSameProvider(item.storage_provider, targetParent);
     this.ensureNotMovingIntoSelf(item, targetParent);
     await this.ensureNameAvailable(
@@ -443,6 +491,12 @@ export class NodeService {
     item.storage_metadata = movedInfo.metadata ?? item.storage_metadata;
     item.checksum = movedInfo.checksum ?? item.checksum;
     item.updated_by = user.id;
+    const parentSnapshot: NodeParentRelationshipSnapshot = {
+      nodeId: item.id,
+      previousParentId: oldParent?.id ?? null,
+      currentParentId: targetParent?.id ?? null,
+    };
+    let syncStarted = false;
     try {
       await this.withNodeTransaction(async (nodeRepo) => {
         await nodeRepo.save(item);
@@ -453,9 +507,14 @@ export class NodeService {
           user,
           nodeRepo,
         );
+        syncStarted = true;
+        await this.syncNodeRelationships(item, oldParent?.id ?? null);
       });
       return this.toNodeResponse(item);
     } catch (error) {
+      if (syncStarted) {
+        await this.restoreNodeParentRelationshipsQuietly([parentSnapshot]);
+      }
       await this.rollbackStorageMoveQuietly(
         storageClient,
         item,
@@ -468,12 +527,17 @@ export class NodeService {
   }
 
   async copy(id: string, data: NodeCopyDto, user: UserEntity) {
-    const item = await this.findActiveNode(id, user);
+    const item = await this.findActiveNodeByPermission(id, user, 'view');
     const targetParent = data.parent_id
-      ? await this.findActiveFolder(data.parent_id, user)
+      ? await this.findActiveFolderByPermission(data.parent_id, user, 'edit')
       : null;
-    this.ensureSameProvider(item.storage_provider, targetParent);
-    const provider = this.requireProvider(item);
+    const provider = await this.resolveCopyProvider(
+      item,
+      data,
+      user,
+      targetParent,
+    );
+    this.ensureSameStorageProvider(item.storage_provider, provider);
     const name = data.name ? this.normalizeName(data.name) : item.name;
     await this.ensureNameAvailable(
       name,
@@ -485,6 +549,7 @@ export class NodeService {
 
     const storageClient = await this.getStorageClientByProvider(provider);
     const copiedStorageKeys: string[] = [];
+    const copiedNodeIds: string[] = [];
     let copied: NodeEntity | null = null;
     try {
       copied = await this.withNodeTransaction((nodeRepo) =>
@@ -496,10 +561,13 @@ export class NodeService {
           user,
           nodeRepo,
           copiedStorageKeys,
+          copiedNodeIds,
+          !targetParent,
         ),
       );
       return this.toNodeResponse(copied);
     } catch (error) {
+      await this.deleteSpiceDbRelationshipsQuietly(copiedNodeIds);
       for (const key of copiedStorageKeys.reverse()) {
         await this.deleteStorageNodeQuietly(storageClient, key);
       }
@@ -507,8 +575,29 @@ export class NodeService {
     }
   }
 
+  private async resolveCopyProvider(
+    source: NodeEntity,
+    data: NodeCopyDto,
+    user: UserEntity,
+    targetParent: NodeEntity | null,
+  ) {
+    if (targetParent) {
+      return this.requireProvider(targetParent);
+    }
+    if (source.created_by !== user.id) {
+      return throwError('Permission denied');
+    }
+    if (data.storage_provider_id) {
+      return this.storageProviderService.findMyOneById(
+        data.storage_provider_id,
+        user,
+      );
+    }
+    return this.requireProvider(source);
+  }
+
   async rename(id: string, data: NodeRenameDto, user: UserEntity) {
-    const item = await this.findActiveNode(id, user);
+    const item = await this.findActiveNodeByPermission(id, user, 'edit');
     const name = this.normalizeName(data.name);
     await this.ensureNameAvailable(
       name,
@@ -549,6 +638,7 @@ export class NodeService {
           user,
           nodeRepo,
         );
+        await this.syncNodeRelationships(item);
       });
       return this.toNodeResponse(item);
     } catch (error) {
@@ -580,6 +670,9 @@ export class NodeService {
     }
     const failedItems: NodeEntity[] = [];
     const itemsByDepthDesc = [...items].sort((a, b) => b.depth - a.depth);
+    for (const group of this.groupNodeIdsByDepthDesc(itemsByDepthDesc)) {
+      await this.deleteSpiceDbRelationships(group.ids);
+    }
     for (const item of itemsByDepthDesc) {
       if (item.storage_key && item.storage_provider) {
         try {
@@ -640,9 +733,16 @@ export class NodeService {
     parentId: string | undefined,
     storageProviderId: string | undefined,
     user: UserEntity,
+    requiredPermission?: SpiceDbNodePermission,
   ): Promise<{ parent: NodeEntity | null; provider: StorageProviderEntity }> {
     if (parentId) {
-      const parent = await this.findActiveFolder(parentId, user);
+      const parent = requiredPermission
+        ? await this.findActiveFolderByPermission(
+            parentId,
+            user,
+            requiredPermission,
+          )
+        : await this.findActiveFolder(parentId, user);
       return { parent, provider: this.requireProvider(parent) };
     }
     if (storageProviderId) {
@@ -668,6 +768,27 @@ export class NodeService {
     return item;
   }
 
+  private async findActiveNodeById(id: string) {
+    const item = await this.nodeRepo.findOne({
+      where: { id, is_deleted: 0 },
+      relations: { parent: true, storage_provider: true },
+    });
+    if (!item) {
+      return throwError(this.i18n.t('index.data_not_found'));
+    }
+    return item;
+  }
+
+  private async findActiveNodeByPermission(
+    id: string,
+    user: UserEntity,
+    permission: SpiceDbNodePermission,
+  ) {
+    const item = await this.findActiveNodeById(id);
+    await this.requireNodePermission(item.id, user.id, permission);
+    return item;
+  }
+
   private async findActiveFolder(id: string, user: UserEntity) {
     const item = await this.findActiveNode(id, user);
     if (item.type !== 'folder') {
@@ -676,6 +797,35 @@ export class NodeService {
       );
     }
     return item;
+  }
+
+  private async findActiveFolderByPermission(
+    id: string,
+    user: UserEntity,
+    permission: SpiceDbNodePermission,
+  ) {
+    const item = await this.findActiveNodeByPermission(id, user, permission);
+    if (item.type !== 'folder') {
+      return throwError(
+        this.i18n.t('index.invalid_', { args: { o: 'folder' } }),
+      );
+    }
+    return item;
+  }
+
+  private async requireNodePermission(
+    nodeId: string,
+    userId: string,
+    permission: SpiceDbNodePermission,
+  ) {
+    const hasPermission = await this.spiceDbService.checkNodePermission(
+      nodeId,
+      userId,
+      permission,
+    );
+    if (!hasPermission) {
+      return throwError('Permission denied');
+    }
   }
 
   private async findTrashNodesByIds(
@@ -706,8 +856,7 @@ export class NodeService {
     const builder = this.getNodeBuilder(nodeRepo, 'node')
       .leftJoin('node.parent', 'parent')
       .leftJoin('node.storage_provider', 'storage_provider')
-      .where('node.created_by = :created_by', { created_by: user.id })
-      .andWhere('node.is_deleted = 0')
+      .where('node.is_deleted = 0')
       .andWhere('node.name = :name', { name })
       .andWhere('node.type = :type', { type })
       .andWhere('storage_provider.id = :provider_id', {
@@ -717,7 +866,9 @@ export class NodeService {
     if (parent) {
       builder.andWhere('parent.id = :parent_id', { parent_id: parent.id });
     } else {
-      builder.andWhere('node.parent_id IS NULL');
+      builder
+        .andWhere('node.created_by = :created_by', { created_by: user.id })
+        .andWhere('node.parent_id IS NULL');
     }
     if (excludeId) {
       builder.andWhere('node.id != :exclude_id', { exclude_id: excludeId });
@@ -727,8 +878,12 @@ export class NodeService {
     }
   }
 
-  private async findActiveDescendants(folders: NodeEntity[], user: UserEntity) {
-    return this.findDescendants(folders, user, false);
+  private async findActiveDescendants(
+    folders: NodeEntity[],
+    user: UserEntity,
+    options: { ownerScoped?: boolean } = {},
+  ) {
+    return this.findDescendants(folders, user, false, this.nodeRepo, options);
   }
 
   private async findDeletedDescendants(
@@ -756,7 +911,11 @@ export class NodeService {
     user: UserEntity,
     includeDeleted: boolean,
     nodeRepo: Repository<NodeEntity> = this.nodeRepo,
-    options: { onlyDeleted?: boolean; withinTrashRetention?: boolean } = {},
+    options: {
+      onlyDeleted?: boolean;
+      withinTrashRetention?: boolean;
+      ownerScoped?: boolean;
+    } = {},
   ) {
     const paths = folders
       .map((item) => item.path)
@@ -768,8 +927,12 @@ export class NodeService {
     const builder = nodeRepo
       .createQueryBuilder('node')
       .leftJoinAndSelect('node.parent', 'parent')
-      .leftJoinAndSelect('node.storage_provider', 'storage_provider')
-      .where('node.created_by = :created_by', { created_by: user.id });
+      .leftJoinAndSelect('node.storage_provider', 'storage_provider');
+    if (options.ownerScoped === false) {
+      builder.where('1 = 1');
+    } else {
+      builder.where('node.created_by = :created_by', { created_by: user.id });
+    }
     if (options.onlyDeleted) {
       builder.andWhere('node.is_deleted = 1');
       if (options.withinTrashRetention) {
@@ -789,11 +952,10 @@ export class NodeService {
     return builder.getMany();
   }
 
-  private async findDirectChildren(item: NodeEntity, user: UserEntity) {
+  private async findDirectChildren(item: NodeEntity) {
     return this.nodeRepo.find({
       where: {
         parent: { id: item.id },
-        created_by: user.id,
         is_deleted: 0,
       },
       relations: { parent: true, storage_provider: true },
@@ -809,6 +971,8 @@ export class NodeService {
     user: UserEntity,
     nodeRepo: Repository<NodeEntity> = this.nodeRepo,
     copiedStorageKeys: string[] = [],
+    copiedNodeIds: string[] = [],
+    syncOwner = true,
   ): Promise<NodeEntity> {
     const storageInfo = await storageClient.copyNode({
       key: this.requireStorageKey(source),
@@ -839,9 +1003,11 @@ export class NodeService {
     await nodeRepo.save(copied);
     copied.path = this.buildNodePath(copied, targetParent);
     await nodeRepo.save(copied);
+    copiedNodeIds.push(copied.id);
+    await this.syncNodeRelationships(copied, undefined, { syncOwner });
 
     if (source.type === 'folder') {
-      const children = await this.findDirectChildren(source, user);
+      const children = await this.findDirectChildren(source);
       for (const child of children) {
         await this.copyNodeRecursive(
           child,
@@ -851,6 +1017,8 @@ export class NodeService {
           user,
           nodeRepo,
           copiedStorageKeys,
+          copiedNodeIds,
+          syncOwner,
         );
       }
     }
@@ -872,6 +1040,7 @@ export class NodeService {
       user,
       true,
       nodeRepo,
+      { ownerScoped: false },
     );
     const depthDelta =
       item.depth -
@@ -900,6 +1069,84 @@ export class NodeService {
     return this.nodeRepo.manager.transaction((manager) =>
       operation(manager.getRepository(NodeEntity)),
     );
+  }
+
+  private async syncNodeRelationships(
+    item: NodeEntity,
+    previousParentId?: string | null,
+    options: { syncOwner?: boolean } = {},
+  ) {
+    if (typeof previousParentId === 'undefined') {
+      await this.spiceDbService.syncNodeRelationships(item, options);
+      return;
+    }
+    await this.spiceDbService.syncNodeRelationships(item, {
+      previousParentId,
+      ...options,
+    });
+  }
+
+  private async syncNodesRelationships(
+    items: NodeEntity[],
+    previousParents: Map<string, string | null> = new Map(),
+  ) {
+    for (const item of items) {
+      await this.syncNodeRelationships(
+        item,
+        previousParents.get(item.id) ?? null,
+      );
+    }
+  }
+
+  private async deleteSpiceDbRelationships(ids: string[]) {
+    for (const id of ids) {
+      await this.spiceDbService.deleteNodeRelationships(id);
+    }
+  }
+
+  private async deleteSpiceDbRelationshipsQuietly(ids: string[]) {
+    for (const id of [...new Set(ids)]) {
+      try {
+        await this.spiceDbService.deleteNodeRelationships(id);
+      } catch (error) {
+        this.logger.error(`Failed to rollback SpiceDB node ${id}:`, error);
+      }
+    }
+  }
+
+  private async restoreNodeParentRelationshipsQuietly(
+    snapshots: NodeParentRelationshipSnapshot[],
+  ) {
+    for (const snapshot of snapshots) {
+      if (snapshot.currentParentId !== snapshot.previousParentId) {
+        if (snapshot.currentParentId) {
+          try {
+            await this.spiceDbService.deleteNodeParentRelation(
+              snapshot.nodeId,
+              snapshot.currentParentId,
+            );
+          } catch (error) {
+            this.logger.error(
+              `Failed to rollback SpiceDB parent relation for ${snapshot.nodeId}:`,
+              error,
+            );
+          }
+        }
+        if (snapshot.previousParentId) {
+          try {
+            await this.spiceDbService.touchNodeParentRelation(
+              snapshot.nodeId,
+              snapshot.previousParentId,
+            );
+          } catch (error) {
+            this.logger.error(
+              `Failed to restore SpiceDB parent relation for ${snapshot.nodeId}:`,
+              error,
+            );
+          }
+        }
+      }
+    }
   }
 
   private async deleteStorageNodeQuietly(
@@ -971,10 +1218,20 @@ export class NodeService {
     sourceProvider: StorageProviderEntity | null,
     targetParent: NodeEntity | null,
   ) {
-    if (
-      targetParent?.storage_provider &&
-      sourceProvider?.id !== targetParent.storage_provider.id
-    ) {
+    if (!targetParent) {
+      return;
+    }
+    this.ensureSameStorageProvider(
+      sourceProvider,
+      targetParent.storage_provider,
+    );
+  }
+
+  private ensureSameStorageProvider(
+    sourceProvider: StorageProviderEntity | null,
+    targetProvider: StorageProviderEntity | null,
+  ) {
+    if (targetProvider && sourceProvider?.id !== targetProvider.id) {
       return throwError(
         this.i18n.t('index.invalid_', { args: { o: 'storage_provider' } }),
       );

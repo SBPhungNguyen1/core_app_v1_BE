@@ -33,6 +33,7 @@ import { TaskModule } from './tasks/task.module';
 import { StorageProviderModule } from './modules/storage-provider/storage-provider.module';
 import { NodeModule } from './modules/node/node.module';
 import { NodeShareModule } from './modules/node-share/node-share.module';
+import { ExternalNodeModule } from './modules/external-node/external-node.module';
 
 @Module({
   imports: [
@@ -50,8 +51,7 @@ import { NodeShareModule } from './modules/node-share/node-share.module';
           password: configService.getOrThrow<string>('DB_PASSWORD'),
           database: configService.getOrThrow<string>('DB_DATABASE'),
           entities: [__dirname + '/**/*.entity{.ts,.js}'],
-          synchronize:
-            configService.getOrThrow<string>('NODE_ENV') === 'development',
+          synchronize: true,
           extra: {
             options: `-c timezone=${timezone}`,
           },
@@ -118,6 +118,7 @@ import { NodeShareModule } from './modules/node-share/node-share.module';
     StorageProviderModule,
     NodeModule,
     NodeShareModule,
+    ExternalNodeModule,
   ],
   controllers: [AppController],
   providers: [

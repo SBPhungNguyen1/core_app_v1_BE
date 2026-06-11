@@ -1,0 +1,27 @@
+definition user {}
+
+// Node đại diện cho một thư mục hoặc tệp tin trong hệ thống
+definition node {
+    // Quan hệ cha-con để kế thừa quyền
+    relation parent: node
+    
+    // Các vai trò trực tiếp trên thư mục
+    relation owner: user
+    relation viewer: user
+    relation editor: user
+
+    // --- Định nghĩa các quyền (Permissions) ---
+
+    // 1. Quyền xem (View): Owner, Editor, Viewer hoặc kế thừa từ cha
+    permission view = viewer + editor + owner + parent->view
+    
+    // 2. Quyền sửa (Edit): Editor, Owner hoặc kế thừa từ cha
+    permission edit = editor + owner + parent->edit
+    
+    // 3. Quyền xóa (Delete): Chỉ Owner hoặc kế thừa từ cha
+    permission delete = owner + parent->delete
+
+    // 4. Quyền chia sẻ (Share): Cho phép gán quyền cho người khác
+    // Thường chỉ Owner mới có quyền này
+    permission share = owner + parent->share
+}

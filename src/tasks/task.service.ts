@@ -11,7 +11,9 @@ export class TaskService {
   private readonly logger = new Logger(TaskService.name);
 
   // This method will run at 1:00 AM on the first day of every month
-  @Cron('0 0 1 * * *')
+  @Cron('0 0 1 * * *', {
+    waitForCompletion: true,
+  })
   cleanTempFiles() {
     // Logic to clean temporary files after 7 days
     const TempFilesDirectory = path.join(getBaseDirectory(), 'uploads', 'temp');

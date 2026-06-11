@@ -28,17 +28,20 @@ Both providers implement `StorageClient`:
 `src/modules/node` exposes authenticated file/folder management APIs:
 
 - `GET /nodes` lists non-deleted nodes for the current user in the required `storage_provider_id`. Without `parent_id`, it returns root nodes only. With `parent_id`, it returns only direct children of that parent, not deeper descendants. Optional filters: `type`, `name`, plus paging/sort.
-- `GET /nodes/:id/detail` returns one non-deleted node owned by the current user.
+- `GET /nodes/:id/detail` returns one non-deleted node the current user can
+  `view` in SpiceDB.
 - `POST /nodes/folder` creates a folder.
 - `POST /nodes/file` uploads multipart field `file_upload`.
 - `GET /nodes/:id/download` streams file content. Folder download is not supported.
-- `DELETE /nodes` soft-deletes files/folders by ids.
+- `DELETE /nodes` soft-deletes files/folders by ids. Folder deletes include all
+  active descendants under the folder path, including descendants created by
+  shared editors.
 - `GET /nodes/trash` lists current-user trash root items that were deleted within the 30-day retention window. Descendants whose parent is also in trash are hidden from this list. Optional filters: `storage_provider_id`, `type`, `name`, plus paging/sort. Allowed trash sort fields include `deleted_at`.
 - `POST /nodes/trash/restore` restores trash items by ids. Folder restore also restores deleted descendants still within retention. If a restored item's parent is still in trash and is not restored in the same batch, the item is restored to root.
 - `DELETE /nodes/trash/permanent` permanently deletes selected trash items and their deleted descendants immediately, including deleted descendants that are already outside the 30-day list window but have not yet been cleaned by the cron job.
 - `DELETE /nodes/trash/empty` permanently deletes all current-user trash items still within retention, optionally filtered by `storage_provider_id`.
 - `PUT /nodes/:id/move` moves a file/folder to another folder or root in the same storage provider.
-- `POST /nodes/:id/copy` copies a file/folder to another folder or root in the same storage provider.
+- `POST /nodes/:id/copy` copies a file/folder to another folder or root in the same storage provider. Shared nodes can only be copied into an editable destination folder; root copy is owner-only.
 - `PUT /nodes/:id/rename` renames a file/folder.
 
 Node operations generally scope data by `created_by` and `is_deleted = 0`. If `parent_id` is provided, the child inherits its parent storage provider; otherwise `storage_provider_id` or the user's default provider is used. Duplicate names with the same type under the same parent/provider are rejected.
