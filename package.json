@@ -15,6 +15,7 @@
     "start:prod": "node dist/main",
     "migration:run": "typeorm-ts-node-commonjs migration:run -d src/database/data-source.ts",
     "migration:revert": "typeorm-ts-node-commonjs migration:revert -d src/database/data-source.ts",
+    "spicedb:write-schema": "ts-node -r tsconfig-paths/register src/spicedb/write-file-permission-schema.ts",
     "spicedb:backfill-nodes": "ts-node -r tsconfig-paths/register src/spicedb/backfill-node-relationships.ts",
     "external-nodes:sync": "ts-node -r tsconfig-paths/register src/modules/external-node/sync-external-nodes.ts",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",

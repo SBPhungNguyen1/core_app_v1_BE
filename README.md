@@ -179,6 +179,14 @@ Chạy migration:
 pnpm migration:run
 ```
 
+Ghi schema phân quyền file/folder vào SpiceDB sau khi cấu hình `SPICEDB_*`
+và trước khi start server lần đầu, hoặc mỗi khi
+`src/spicedb/file-permission.schema.zed` thay đổi:
+
+```bash
+pnpm spicedb:write-schema
+```
+
 Revert migration mới nhất:
 
 ```bash
@@ -194,6 +202,13 @@ pnpm spicedb:backfill-nodes
 ```
 
 ## Chạy ứng dụng
+
+Trước khi start server ở môi trường mới, đảm bảo đã chạy:
+
+```bash
+pnpm migration:run
+pnpm spicedb:write-schema
+```
 
 Chạy development watch:
 
@@ -358,6 +373,7 @@ Deploy cập nhật source:
 git pull
 pnpm install
 pnpm migration:run
+pnpm spicedb:write-schema
 pnpm build
 pm2 reload uhs_core_app_v1_be --update-env
 ```

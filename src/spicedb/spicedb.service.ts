@@ -21,12 +21,10 @@ export class SpiceDbService {
     const endpoint =
       this.configService.get<string>('SPICEDB_ENDPOINT') || 'localhost:50051';
     const insecure =
-      this.configService.get<string>('SPICEDB_INSECURE') === 'true' ||
+      this.isTruthyEnv(this.configService.get<string>('SPICEDB_INSECURE')) ||
       endpoint.startsWith('localhost') ||
       endpoint.startsWith('127.0.0.1');
-    const security = insecure
-      ? v1.ClientSecurity.INSECURE_LOCALHOST_ALLOWED
-      : v1.ClientSecurity.SECURE;
+    const security = this.getClientSecurity(endpoint, insecure);
 
     this.client = v1.NewClient(token, endpoint, security).promises;
   }
@@ -243,5 +241,20 @@ export class SpiceDbService {
       objectType,
       objectId,
     });
+  }
+
+  private getClientSecurity(endpoint: string, insecure: boolean) {
+    if (!insecure) {
+      return v1.ClientSecurity.SECURE;
+    }
+    return endpoint.startsWith('localhost:')
+      ? v1.ClientSecurity.INSECURE_LOCALHOST_ALLOWED
+      : v1.ClientSecurity.INSECURE_PLAINTEXT_CREDENTIALS;
+  }
+
+  private isTruthyEnv(value: string | undefined) {
+    return ['1', 'true', 'yes', 'on'].includes(
+      (value || '').trim().toLowerCase(),
+    );
   }
 }

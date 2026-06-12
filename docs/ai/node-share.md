@@ -8,6 +8,12 @@ and share metadata. Do not authorize requests from `node_shares`.
 
 Schema: `src/spicedb/file-permission.schema.zed`.
 
+Write or update the schema in SpiceDB with:
+
+```bash
+pnpm spicedb:write-schema
+```
+
 - Object: `node:<node_id>`
 - Subject: `user:<user_id>`
 - Relations: `owner`, `viewer`, `editor`, `parent`
@@ -30,7 +36,8 @@ Optional env:
 - `SPICEDB_ENDPOINT`: gRPC `host:port`, defaults to `localhost:50051`.
 - `SPICEDB_INSECURE`: set to `true` for local plaintext connections.
 
-Localhost endpoints are treated as insecure by default.
+Localhost endpoints are treated as insecure by default. Non-local plaintext
+endpoints such as Docker service names still require `SPICEDB_INSECURE=true`.
 
 ## API behavior
 
