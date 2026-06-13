@@ -903,6 +903,7 @@ export class NodeService {
   ) {
     return this.findDescendants(folders, user, true, this.nodeRepo, {
       onlyDeleted: true,
+      ownerScoped: false,
     });
   }
 

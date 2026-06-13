@@ -1849,6 +1849,50 @@ describe('NodeService', () => {
     expect(nodeRepo.delete).toHaveBeenNthCalledWith(2, ['node-1']);
   });
 
+  it('empties trash folders with deleted descendants created by shared editors', async () => {
+    const folder = {
+      id: 'node-1',
+      type: 'folder',
+      storage_key: 'Documents/',
+      storage_provider: provider,
+      path: 'node_1',
+      depth: 0,
+      is_deleted: 1,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      created_by: user.id,
+    };
+    const sharedEditorFile = {
+      id: 'node-2',
+      type: 'file',
+      storage_key: 'Documents/shared.txt',
+      storage_provider: provider,
+      path: 'node_1.node_2',
+      depth: 1,
+      is_deleted: 1,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      created_by: 'shared-editor-id',
+    };
+    const trashBuilder = createBuilder({ many: [folder] });
+    const descendantsBuilder = createBuilder({ many: [sharedEditorFile] });
+    nodeRepo.getBuilder.mockReturnValueOnce(trashBuilder);
+    nodeRepo.createQueryBuilder.mockReturnValueOnce(descendantsBuilder);
+
+    await service.emptyTrash({ storage_provider_id: provider.id }, user as never);
+
+    expect(descendantsBuilder.where).toHaveBeenCalledWith('1 = 1');
+    expect(descendantsBuilder.where).not.toHaveBeenCalledWith(
+      'node.created_by = :created_by',
+      expect.anything(),
+    );
+    expect(storageClient.deleteNode).toHaveBeenNthCalledWith(
+      1,
+      'Documents/shared.txt',
+    );
+    expect(storageClient.deleteNode).toHaveBeenNthCalledWith(2, 'Documents/');
+    expect(nodeRepo.delete).toHaveBeenNthCalledWith(1, ['node-2']);
+    expect(nodeRepo.delete).toHaveBeenNthCalledWith(2, ['node-1']);
+  });
+
   it('keeps DB records when cleanup cannot delete provider objects', async () => {
     const deletedFile = {
       id: 'node-1',
