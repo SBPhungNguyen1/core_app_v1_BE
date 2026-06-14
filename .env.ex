@@ -36,7 +36,7 @@ MINIO_USE_SSL=false
 MINIO_REGION=us-east-1
 MINIO_ACCESS_KEY=
 MINIO_SECRET_KEY=
-MINIO_BUCKET_NAME=user-data
+MINIO_BUCKET_NAME=user-data02
 
 # External MinIO metadata sync
 EXTERNAL_MINIO_ENDPOINT=https://minio.systems.vn
