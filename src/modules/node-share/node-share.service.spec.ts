@@ -70,6 +70,8 @@ describe('NodeShareService', () => {
   function createBuilder(items: unknown[] = [], total = items.length) {
     return {
       leftJoinAndSelect: jest.fn().mockReturnThis(),
+      leftJoinAndMapOne: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
@@ -382,5 +384,143 @@ describe('NodeShareService', () => {
     );
     expect(nodeRepo.getBuilder).toHaveBeenCalledWith('node');
     expect(result.items[0].id).toBe('node-2');
+  });
+
+  it('lists users directly shared with a node from the projection', async () => {
+    const share = {
+      id: 'share-1',
+      role: 'viewer',
+      metadata: { source: 'manual' },
+      created_at: new Date('2026-01-01T00:00:00.000Z'),
+      updated_at: new Date('2026-01-02T00:00:00.000Z'),
+      shared_user: {
+        id: sharedUser.id,
+        name: 'Shared User',
+        username: 'shared.user',
+        email: 'shared@example.com',
+        status: 1,
+      },
+    };
+    const builder = createBuilder([share]);
+    nodeShareRepo.getBuilder.mockReturnValue(builder);
+
+    const result = await service.sharedUsers(
+      node.id,
+      { page: 1, limit: 10, sort_by: 'created_at', sort_order: 'DESC' },
+      owner as never,
+    );
+
+    expect(spiceDbService.checkNodePermission).toHaveBeenCalledWith(
+      node.id,
+      owner.id,
+      'share',
+    );
+    expect(nodeShareRepo.getBuilder).toHaveBeenCalledWith('share');
+    expect(builder.leftJoinAndMapOne).toHaveBeenCalledWith(
+      'share.shared_user',
+      expect.any(Function),
+      'shared_user',
+      'shared_user.id = share.share_with_user_id',
+    );
+    expect(builder.andWhere).toHaveBeenCalledWith('share.status = :status', {
+      status: 'active',
+    });
+    expect(result.items).toEqual([
+      {
+        id: sharedUser.id,
+        name: 'Shared User',
+        username: 'shared.user',
+        email: 'shared@example.com',
+        status: 1,
+        share: {
+          id: 'share-1',
+          role: 'viewer',
+          metadata: { source: 'manual' },
+          created_at: share.created_at,
+          updated_at: share.updated_at,
+        },
+      },
+    ]);
+  });
+
+  it('requires share permission before listing users shared with a node', async () => {
+    spiceDbService.checkNodePermission.mockResolvedValueOnce(false);
+
+    await expect(
+      service.sharedUsers(
+        node.id,
+        { page: 1, limit: 10, sort_by: 'created_at', sort_order: 'DESC' },
+        sharedUser as never,
+      ),
+    ).rejects.toThrow('Permission denied');
+
+    expect(nodeShareRepo.getBuilder).not.toHaveBeenCalled();
+  });
+
+  it('filters users shared with a node by role and user fields', async () => {
+    const builder = createBuilder([]);
+    nodeShareRepo.getBuilder.mockReturnValue(builder);
+
+    await service.sharedUsers(
+      node.id,
+      {
+        page: 1,
+        limit: 10,
+        sort_by: 'name',
+        sort_order: 'ASC',
+        role: 'editor',
+        name: 'Shared',
+        username: 'shared.user',
+        email: 'shared@example.com',
+      },
+      owner as never,
+    );
+
+    expect(builder.andWhere).toHaveBeenCalledWith('share.role = :role', {
+      role: 'editor',
+    });
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      'shared_user.name LIKE :name',
+      { name: '%Shared%' },
+    );
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      'shared_user.username LIKE :username',
+      { username: '%shared.user%' },
+    );
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      'shared_user.email LIKE :email',
+      { email: '%shared@example.com%' },
+    );
+    expect(builder.orderBy).toHaveBeenCalledWith('shared_user.name', 'ASC');
+  });
+
+  it('does not return revoked shares when listing users shared with a node', async () => {
+    const builder = createBuilder([]);
+    nodeShareRepo.getBuilder.mockReturnValue(builder);
+
+    await service.sharedUsers(
+      node.id,
+      { page: 1, limit: 10, sort_by: 'created_at', sort_order: 'DESC' },
+      owner as never,
+    );
+
+    expect(builder.andWhere).toHaveBeenCalledWith('share.status = :status', {
+      status: 'active',
+    });
+  });
+
+  it('rejects shared user listing for missing nodes', async () => {
+    nodeRepo.findOne.mockResolvedValueOnce(null);
+
+    await expect(
+      service.sharedUsers(
+        node.id,
+        { page: 1, limit: 10, sort_by: 'created_at', sort_order: 'DESC' },
+        owner as never,
+      ),
+    ).rejects.toThrow('Data not found');
+
+    expect(spiceDbService.checkNodePermission).not.toHaveBeenCalled();
+    expect(nodeShareRepo.getBuilder).not.toHaveBeenCalled();
   });
 });

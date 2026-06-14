@@ -8,6 +8,7 @@ import { NodeShareGrantDto } from './dto/node-share-grant.dto';
 import { NodeShareRevokeDto } from './dto/node-share-revoke.dto';
 import { NodeSharePermissionDto } from './dto/node-share-permission.dto';
 import { NodeShareListDto } from './dto/node-share-list.dto';
+import { NodeShareUserListDto } from './dto/node-share-user-list.dto';
 
 @Controller('node-share')
 @ApiTags('Node Share')
@@ -40,6 +41,21 @@ export class NodeShareController {
     @CurrentUser() user: UserEntity,
   ) {
     const result = await this.nodeShareService.sharedList(data, user);
+    return {
+      ...result,
+      page: data.page,
+      limit: data.limit,
+    };
+  }
+
+  @Get(':nodeId/shared-users')
+  @ApiOperation({ summary: 'List users shared with a node' })
+  async sharedUsers(
+    @Param('nodeId', new ParseUUIDPipe({ version: '4' })) nodeId: string,
+    @Query() data: NodeShareUserListDto,
+    @CurrentUser() user: UserEntity,
+  ) {
+    const result = await this.nodeShareService.sharedUsers(nodeId, data, user);
     return {
       ...result,
       page: data.page,

@@ -12,9 +12,14 @@ import { SpiceDbNodePermission } from 'src/spicedb/spicedb.types';
 import { NodeShareGrantDto } from './dto/node-share-grant.dto';
 import { NodeShareRevokeDto } from './dto/node-share-revoke.dto';
 import { NodeShareListDto } from './dto/node-share-list.dto';
+import { NodeShareUserListDto } from './dto/node-share-user-list.dto';
 
 const ACTIVE_STATUS = 'active';
 const REVOKED_STATUS = 'revoked';
+
+type NodeShareWithSharedUser = NodeShareEntity & {
+  shared_user?: UserEntity;
+};
 
 @Injectable()
 export class NodeShareService {
@@ -216,6 +221,71 @@ export class NodeShareService {
     };
   }
 
+  async sharedUsers(
+    nodeId: string,
+    data: NodeShareUserListDto,
+    user: UserEntity,
+  ) {
+    const node = await this.findActiveNode(nodeId);
+    await this.requireNodePermission(node.id, user.id, 'share');
+
+    const builder = this.nodeShareRepo
+      .getBuilder('share')
+      .leftJoinAndMapOne(
+        'share.shared_user',
+        UserEntity,
+        'shared_user',
+        'shared_user.id = share.share_with_user_id',
+      )
+      .select([
+        'share.id',
+        'share.role',
+        'share.metadata',
+        'share.created_at',
+        'share.updated_at',
+        'shared_user.id',
+        'shared_user.name',
+        'shared_user.username',
+        'shared_user.email',
+        'shared_user.status',
+      ])
+      .where('share.node_id = :node_id', { node_id: node.id })
+      .andWhere('share.status = :status', { status: ACTIVE_STATUS });
+
+    if (data.role) {
+      builder.andWhere('share.role = :role', { role: data.role });
+    }
+    if (data.name) {
+      builder.andWhere('shared_user.name LIKE :name', {
+        name: `%${data.name}%`,
+      });
+    }
+    if (data.username) {
+      builder.andWhere('shared_user.username LIKE :username', {
+        username: `%${data.username}%`,
+      });
+    }
+    if (data.email) {
+      builder.andWhere('shared_user.email LIKE :email', {
+        email: `%${data.email}%`,
+      });
+    }
+
+    const result = await getPagination(
+      builder,
+      data.page,
+      data.limit,
+      this.getSharedUserSortBy(data.sort_by),
+      data.sort_order,
+    );
+    return {
+      ...result,
+      items: result.items.map((item) =>
+        this.toSharedUserResponse(item as NodeShareWithSharedUser),
+      ),
+    };
+  }
+
   private async sharedChildrenList(data: NodeShareListDto, user: UserEntity) {
     await this.findActiveNode(data.parent_id!);
     await this.requireNodePermission(data.parent_id!, user.id, 'view');
@@ -346,6 +416,24 @@ export class NodeShareService {
     };
   }
 
+  private toSharedUserResponse(item: NodeShareWithSharedUser) {
+    const user = item.shared_user;
+    return {
+      id: user?.id,
+      name: user?.name,
+      username: user?.username,
+      email: user?.email,
+      status: user?.status,
+      share: {
+        id: item.id,
+        role: item.role,
+        metadata: item.metadata,
+        created_at: item.created_at,
+        updated_at: item.updated_at,
+      },
+    };
+  }
+
   private isShareRole(role: string): role is 'viewer' | 'editor' {
     return role === 'viewer' || role === 'editor';
   }
@@ -381,5 +469,15 @@ export class NodeShareService {
     return ['name', 'type', 'size', 'created_at', 'updated_at'].includes(sortBy)
       ? sortBy
       : 'created_at';
+  }
+
+  private getSharedUserSortBy(sortBy: string) {
+    if (['role', 'created_at', 'updated_at'].includes(sortBy)) {
+      return `share.${sortBy}`;
+    }
+    if (['name', 'username', 'email', 'status'].includes(sortBy)) {
+      return `shared_user.${sortBy}`;
+    }
+    return 'share.created_at';
   }
 }

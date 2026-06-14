@@ -28,6 +28,7 @@ Both providers implement `StorageClient`:
 `src/modules/node` exposes authenticated file/folder management APIs:
 
 - `GET /nodes` lists non-deleted nodes for the current user in the required `storage_provider_id`. Without `parent_id`, it returns root nodes only. With `parent_id`, it returns only direct children of that parent, not deeper descendants. Optional filters: `type`, `name`, plus paging/sort.
+- `GET /nodes/info` returns file/folder counts, size in bytes, and `storage_quota` for the resolved storage provider. `storage_quota.limit_bytes` comes from `NODE_STORAGE_QUOTA_BYTES`, `used_bytes` is active storage used by the current user in that provider, and `remaining_bytes` is never negative.
 - `GET /nodes/:id/detail` returns one non-deleted node the current user can
   `view` in SpiceDB.
 - `POST /nodes/folder` creates a folder.
@@ -47,6 +48,8 @@ Both providers implement `StorageClient`:
 
 Node operations generally scope data by `created_by` and `is_deleted = 0`. If `parent_id` is provided, the child inherits its parent storage provider; otherwise `storage_provider_id` or the user's default provider is used. Duplicate names with the same type under the same parent/provider are rejected.
 
+Active node storage is limited per user and storage provider by `NODE_STORAGE_QUOTA_BYTES` (default `16106127360`, 15 GiB). Upload, copy, and trash restore check the active usage before creating or restoring rows. Soft-deleted nodes do not count against active usage until they are restored.
+
 Node responses include only `id`, `name`, and `type` for nested `parent` and `storage_provider` objects.
 
 Delete only updates DB soft-delete fields (`is_deleted`, `deleted_by`, `deleted_at`) on the selected node and descendants. It does not delete storage objects immediately. Trash management is scoped to `created_by = current user.id` for selecting top-level trash items and exposes only items with `deleted_at` in the last 30 days. When a selected trash item is a folder, permanent cleanup follows the folder path and includes all deleted descendants even when they were created by shared editors. `NodeTaskService` runs a daily cleanup job that permanently deletes provider objects and DB rows after retention. Manual permanent delete and empty trash use the same cleanup path. Cleanup processes deeper nodes before parents; if provider deletion fails for any node, that node plus related ancestors/descendants in the same cleanup batch are kept in DB so a later cleanup can retry the subtree. Provider "not found" responses are treated as already deleted, so the matching DB rows can still be permanently removed. Successful cleanup rows are permanently deleted from deepest depth to root depth.
@@ -59,6 +62,12 @@ Create/upload/copy write the provider object first and then save node rows insid
 Run pending database migrations with `pnpm migration:run`. Revert the latest migration with `pnpm migration:revert`. Both scripts use `src/database/data-source.ts`, which loads database connection values from `.env`.
 
 ## Config
+
+Node storage quota:
+
+```env
+NODE_STORAGE_QUOTA_BYTES=16106127360
+```
 
 MinIO config fields:
 

@@ -16,6 +16,7 @@ describe('NodeShareController', () => {
     grant: jest.Mock;
     revoke: jest.Mock;
     sharedList: jest.Mock;
+    sharedUsers: jest.Mock;
     checkPermissions: jest.Mock;
   };
 
@@ -24,6 +25,7 @@ describe('NodeShareController', () => {
       grant: jest.fn(),
       revoke: jest.fn(),
       sharedList: jest.fn(),
+      sharedUsers: jest.fn(),
       checkPermissions: jest.fn(),
     };
     const module: TestingModule = await Test.createTestingModule({
@@ -62,5 +64,23 @@ describe('NodeShareController', () => {
         { id: 'user-1' } as never,
       ),
     ).resolves.toEqual({ items: [], total: 0, page: 2, limit: 5 });
+  });
+
+  it('returns normalized pagination for shared users', async () => {
+    service.sharedUsers.mockResolvedValue({ items: [], total: 0 });
+
+    await expect(
+      controller.sharedUsers(
+        'node-1',
+        { page: 2, limit: 5, sort_by: 'name', sort_order: 'ASC' },
+        { id: 'user-1' } as never,
+      ),
+    ).resolves.toEqual({ items: [], total: 0, page: 2, limit: 5 });
+
+    expect(service.sharedUsers).toHaveBeenCalledWith(
+      'node-1',
+      { page: 2, limit: 5, sort_by: 'name', sort_order: 'ASC' },
+      { id: 'user-1' },
+    );
   });
 });

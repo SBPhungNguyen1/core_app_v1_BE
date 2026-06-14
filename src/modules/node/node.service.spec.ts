@@ -68,6 +68,7 @@ function createBuilder(
     leftJoinAndSelect: jest.fn().mockReturnThis(),
     leftJoin: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
+    addSelect: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     orderBy: jest.fn().mockReturnThis(),
@@ -79,6 +80,7 @@ function createBuilder(
     getManyAndCount: jest
       .fn()
       .mockResolvedValue(options.manyAndCount ?? [[], 0]),
+    getRawOne: jest.fn().mockResolvedValue({ size: 0 }),
   };
 }
 
@@ -100,6 +102,9 @@ describe('NodeService', () => {
     getDefaultStorageProvider: jest.Mock;
     findMyOneById: jest.Mock;
     getStorageProviderConfig: jest.Mock;
+  };
+  let configService: {
+    get: jest.Mock;
   };
   let storageClient: {
     ensureReady: jest.Mock;
@@ -145,6 +150,11 @@ describe('NodeService', () => {
       getDefaultStorageProvider: jest.fn().mockResolvedValue(provider),
       findMyOneById: jest.fn().mockResolvedValue(provider),
       getStorageProviderConfig: jest.fn().mockReturnValue({}),
+    };
+    configService = {
+      get: jest.fn((key: string) =>
+        key === 'NODE_STORAGE_QUOTA_BYTES' ? '16106127360' : undefined,
+      ),
     };
     storageClient = {
       ensureReady: jest.fn().mockResolvedValue(undefined),
@@ -207,6 +217,7 @@ describe('NodeService', () => {
             storageProviderService as never,
             { t: jest.fn((key: string) => key) } as never,
             spiceDbService as never,
+            configService as never,
           ),
       })
       .compile();
@@ -393,6 +404,37 @@ describe('NodeService', () => {
     );
   });
 
+  it('returns storage quota bytes in storage info', async () => {
+    const statsBuilder = createBuilder();
+    statsBuilder.getRawOne.mockResolvedValueOnce({
+      size: '10',
+      total_file: '2',
+      total_folder: '1',
+    });
+    const usageBuilder = createBuilder();
+    usageBuilder.getRawOne.mockResolvedValueOnce({ size: '7' });
+    nodeRepo.getBuilder
+      .mockReturnValueOnce(statsBuilder)
+      .mockReturnValueOnce(usageBuilder);
+    configService.get.mockReturnValueOnce('15');
+
+    const result = await service.storageInfo(
+      { storage_provider_id: provider.id },
+      user as never,
+    );
+
+    expect(result).toEqual({
+      size: 10,
+      total_file: 2,
+      total_folder: 1,
+      storage_quota: {
+        limit_bytes: 15,
+        used_bytes: 7,
+        remaining_bytes: 8,
+      },
+    });
+  });
+
   it('lists trash nodes within the retention window for the current user', async () => {
     const deletedAt = new Date('2026-06-01T00:00:00.000Z');
     const item = {
@@ -548,6 +590,30 @@ describe('NodeService', () => {
       expect.objectContaining({ parent }),
       { syncOwner: false },
     );
+  });
+
+  it('rejects file uploads that exceed the storage quota', async () => {
+    const nameBuilder = createBuilder({ exists: false });
+    const usageBuilder = createBuilder();
+    usageBuilder.getRawOne.mockResolvedValueOnce({ size: '16106127358' });
+    nodeRepo.getBuilder
+      .mockReturnValueOnce(nameBuilder)
+      .mockReturnValueOnce(usageBuilder);
+
+    await expect(
+      service.uploadFile(
+        {},
+        {
+          originalname: 'hello.txt',
+          mimetype: 'text/plain',
+          size: 5,
+          buffer: Buffer.from('hello'),
+        } as Express.Multer.File,
+        user as never,
+      ),
+    ).rejects.toThrow('Storage quota exceeded');
+
+    expect(storageClient.uploadFile).not.toHaveBeenCalled();
   });
 
   it('removes created folder storage when folder DB save fails', async () => {
@@ -783,6 +849,35 @@ describe('NodeService', () => {
       expect.objectContaining({ id: 'node-1', parent: null }),
       { previousParentId: 'parent-1' },
     );
+  });
+
+  it('rejects restore when restored nodes would exceed the storage quota', async () => {
+    const child = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      size: 5,
+      is_deleted: 1,
+      deleted_by: user.id,
+      deleted_at: new Date('2026-06-01T00:00:00.000Z'),
+      parent: null,
+      storage_provider: provider,
+    };
+    const nameBuilder = createBuilder({ exists: false });
+    const usageBuilder = createBuilder();
+    usageBuilder.getRawOne.mockResolvedValueOnce({ size: '16106127358' });
+    nodeRepo.find.mockResolvedValueOnce([child]);
+    nodeRepo.getBuilder
+      .mockReturnValueOnce(nameBuilder)
+      .mockReturnValueOnce(usageBuilder);
+
+    await expect(
+      service.restoreTrash(['node-1'], user as never),
+    ).rejects.toThrow('Storage quota exceeded');
+
+    expect(nodeRepo.save).not.toHaveBeenCalledWith([child]);
   });
 
   it('rejects restore when an active node has the same name in the target scope', async () => {
@@ -1342,6 +1437,35 @@ describe('NodeService', () => {
       expect.objectContaining({ id: 'node-1', parent: targetParent }),
       { syncOwner: false },
     );
+  });
+
+  it('rejects copying a node when the copy would exceed the storage quota', async () => {
+    const file = {
+      id: 'node-1',
+      type: 'file',
+      name: 'hello.txt',
+      path: 'node_1',
+      depth: 0,
+      storage_key: 'hello.txt',
+      storage_provider: provider,
+      parent: null,
+      created_by: user.id,
+      mime_type: 'text/plain',
+      size: 5,
+    };
+    const nameBuilder = createBuilder({ exists: false });
+    const usageBuilder = createBuilder();
+    usageBuilder.getRawOne.mockResolvedValueOnce({ size: '16106127358' });
+    nodeRepo.findOne.mockResolvedValueOnce(file);
+    nodeRepo.getBuilder
+      .mockReturnValueOnce(nameBuilder)
+      .mockReturnValueOnce(usageBuilder);
+
+    await expect(
+      service.copy('node-1', { name: 'hello copy.txt' }, user as never),
+    ).rejects.toThrow('Storage quota exceeded');
+
+    expect(storageClient.copyNode).not.toHaveBeenCalled();
   });
 
   it('removes copied storage nodes when SpiceDB sync fails', async () => {

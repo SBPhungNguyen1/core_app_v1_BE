@@ -66,3 +66,9 @@ semble search "authentication flow" .
 semble search "save_pretrained" .
 semble search "database connection config" . --content all --top-k 10
 ```
+
+## Ghi chú nghiệp vụ Node Share
+
+- API danh sách user được share với một node phải kiểm tra quyền bằng SpiceDB `share`.
+- Dữ liệu hiển thị lấy từ projection `node_shares`, nhưng không dùng projection này để quyết định quyền truy cập.
+- API này chỉ trả về user được share trực tiếp với node, không mở rộng quyền kế thừa từ folder cha.

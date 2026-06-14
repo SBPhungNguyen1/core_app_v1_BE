@@ -50,10 +50,15 @@ relationship, then marks the projection row as `revoked`.
 `GET /node-share/:nodeId/permission` checks `view`, `edit`, `delete`, and
 `share` directly in SpiceDB.
 
-`GET /node-share/shared` uses SpiceDB lookup for `view` first, then pages direct
-share rows from `node_shares` whose node IDs are still visible.
+`GET /node-share/shared-with-me` uses SpiceDB lookup for `view` first, then
+pages direct share rows from `node_shares` whose node IDs are still visible.
 When browsing a shared folder with `parent_id`, the service first checks `view`
 in SpiceDB and then lists active child nodes from `nodes`.
+
+`GET /node-share/:nodeId/shared-users` checks `share` in SpiceDB, then pages
+active direct share rows for that node from `node_shares` and joins safe user
+summary fields for display. This endpoint only reports users shared directly
+with the node; it does not expand inherited access from shared parent folders.
 
 The main node APIs also enforce SpiceDB permissions for shared nodes:
 

@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import * as path from 'path';
 import { In, LessThanOrEqual, MoreThanOrEqual, Repository } from 'typeorm';
 import { NodeEntity } from 'src/common/entities/node.entity';
@@ -33,6 +34,8 @@ interface NodeParentRelationshipSnapshot {
   currentParentId: string | null;
 }
 
+const DEFAULT_NODE_STORAGE_QUOTA_BYTES = 15 * 1024 * 1024 * 1024;
+
 @Injectable()
 export class NodeService {
   constructor(
@@ -40,6 +43,7 @@ export class NodeService {
     private readonly storageProviderService: StorageProviderService,
     private readonly i18n: I18nService,
     private readonly spiceDbService: SpiceDbService,
+    private readonly configService: ConfigService,
   ) {}
 
   private readonly logger = new Logger(NodeService.name);
@@ -78,10 +82,21 @@ export class NodeService {
         total_folder: string | number;
       }>();
 
+    const quotaBytes = this.getStorageQuotaBytes();
+    const usedBytes = await this.getActiveStorageUsageBytes(
+      user,
+      target.provider,
+    );
+
     return {
       size: Number(result?.size ?? 0),
       total_file: Number(result?.total_file ?? 0),
       total_folder: Number(result?.total_folder ?? 0),
+      storage_quota: {
+        limit_bytes: quotaBytes,
+        used_bytes: usedBytes,
+        remaining_bytes: Math.max(quotaBytes - usedBytes, 0),
+      },
     };
   }
 
@@ -243,6 +258,7 @@ export class NodeService {
       target.provider,
       user,
     );
+    await this.ensureStorageQuotaAvailable(user, target.provider, file.size);
 
     const storageClient = await this.getStorageClientByProvider(
       target.provider,
@@ -379,6 +395,11 @@ export class NodeService {
         }
 
         this.ensureRestoreBatchNamesAvailable(allItems, targetParents);
+        await this.ensureStorageQuotaAvailableByProvider(
+          user,
+          allItems,
+          nodeRepo,
+        );
 
         for (const item of allItems) {
           const parent = item.parent?.id ? itemById.get(item.parent.id) : null;
@@ -545,6 +566,11 @@ export class NodeService {
       targetParent,
       provider,
       user,
+    );
+    await this.ensureStorageQuotaAvailable(
+      user,
+      provider,
+      await this.getNodeTreeSizeBytes(item, user),
     );
 
     const storageClient = await this.getStorageClientByProvider(provider);
@@ -714,6 +740,91 @@ export class NodeService {
       user,
     );
     return this.getStorageClientByProvider(storageProvider);
+  }
+
+  private getStorageQuotaBytes() {
+    const quota = Number(this.configService.get('NODE_STORAGE_QUOTA_BYTES'));
+    if (!Number.isFinite(quota) || quota < 0) {
+      return DEFAULT_NODE_STORAGE_QUOTA_BYTES;
+    }
+    return Math.floor(quota);
+  }
+
+  private async getActiveStorageUsageBytes(
+    user: UserEntity,
+    provider: StorageProviderEntity,
+    nodeRepo: Repository<NodeEntity> = this.nodeRepo,
+  ) {
+    const result = await this.getNodeBuilder(nodeRepo, 'node')
+      .leftJoin('node.storage_provider', 'storage_provider')
+      .where('node.created_by = :created_by', { created_by: user.id })
+      .andWhere('node.is_deleted = 0')
+      .andWhere('storage_provider.id = :storage_provider_id', {
+        storage_provider_id: provider.id,
+      })
+      .select('COALESCE(SUM(node.size), 0)', 'size')
+      .getRawOne<{ size: string | number }>();
+    return Number(result?.size ?? 0);
+  }
+
+  private async ensureStorageQuotaAvailable(
+    user: UserEntity,
+    provider: StorageProviderEntity,
+    additionalBytes: number,
+    nodeRepo: Repository<NodeEntity> = this.nodeRepo,
+  ) {
+    const quotaBytes = this.getStorageQuotaBytes();
+    const usedBytes = await this.getActiveStorageUsageBytes(
+      user,
+      provider,
+      nodeRepo,
+    );
+    if (usedBytes + additionalBytes > quotaBytes) {
+      return throwError(
+        `Storage quota exceeded. Used ${usedBytes} bytes, requested ${additionalBytes} bytes, limit ${quotaBytes} bytes.`,
+      );
+    }
+  }
+
+  private async ensureStorageQuotaAvailableByProvider(
+    user: UserEntity,
+    items: NodeEntity[],
+    nodeRepo: Repository<NodeEntity> = this.nodeRepo,
+  ) {
+    const sizeByProvider = new Map<
+      string,
+      { provider: StorageProviderEntity; additionalBytes: number }
+    >();
+    for (const item of items) {
+      const provider = this.requireProvider(item);
+      const existing = sizeByProvider.get(provider.id);
+      sizeByProvider.set(provider.id, {
+        provider,
+        additionalBytes:
+          (existing?.additionalBytes ?? 0) + Number(item.size ?? 0),
+      });
+    }
+    for (const { provider, additionalBytes } of sizeByProvider.values()) {
+      await this.ensureStorageQuotaAvailable(
+        user,
+        provider,
+        additionalBytes,
+        nodeRepo,
+      );
+    }
+  }
+
+  private async getNodeTreeSizeBytes(item: NodeEntity, user: UserEntity) {
+    if (item.type === 'file') {
+      return Number(item.size ?? 0);
+    }
+    const descendants = await this.findActiveDescendants([item], user, {
+      ownerScoped: false,
+    });
+    return this.uniqueNodes([item, ...descendants]).reduce(
+      (total, node) => total + Number(node.size ?? 0),
+      0,
+    );
   }
 
   private async getStorageClientByProvider(
