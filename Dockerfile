@@ -1,7 +1,7 @@
 # ─── Stage 1: production deps ─────────────────────────────────────────────────
 FROM node:22-alpine AS deps
 
-RUN corepack enable pnpm
+RUN npm install -g pnpm@9
 
 WORKDIR /app
 
@@ -11,7 +11,7 @@ RUN pnpm install --prod --frozen-lockfile
 # ─── Stage 2: build ───────────────────────────────────────────────────────────
 FROM node:22-alpine AS builder
 
-RUN corepack enable pnpm
+RUN npm install -g pnpm@9
 
 WORKDIR /app
 
