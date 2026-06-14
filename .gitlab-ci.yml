@@ -1,6 +1,6 @@
 stages:
   - build
-  #- update_manifest
+  - update_manifest
 
 variables:
   #IMAGE_TAG: $CI_COMMIT_SHORT_SHA
@@ -28,8 +28,8 @@ build:
 
 deploy:
   stage: update_manifest
-  tags:
-    - deploy
+  # tags:
+  #   - deploy
   script:
     - APP_VERSION=$(jq -r .version package.json)
     - |
