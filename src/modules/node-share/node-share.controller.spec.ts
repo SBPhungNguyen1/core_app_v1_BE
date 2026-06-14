@@ -56,14 +56,20 @@ describe('NodeShareController', () => {
   });
 
   it('returns normalized pagination for shared list', async () => {
-    service.sharedList.mockResolvedValue({ items: [], total: 0 });
+    service.sharedList.mockResolvedValue({ items: [], total: 0, breadcrumb: [] });
 
     await expect(
       controller.shared(
         { page: 2, limit: 5, sort_by: 'created_at', sort_order: 'DESC' },
         { id: 'user-1' } as never,
       ),
-    ).resolves.toEqual({ items: [], total: 0, page: 2, limit: 5 });
+    ).resolves.toEqual({
+      items: [],
+      total: 0,
+      breadcrumb: [],
+      page: 2,
+      limit: 5,
+    });
   });
 
   it('returns normalized pagination for shared users', async () => {

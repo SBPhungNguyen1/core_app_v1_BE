@@ -34,6 +34,7 @@ import { StorageProviderModule } from './modules/storage-provider/storage-provid
 import { NodeModule } from './modules/node/node.module';
 import { NodeShareModule } from './modules/node-share/node-share.module';
 import { ExternalNodeModule } from './modules/external-node/external-node.module';
+import { FileActivityModule } from './modules/file-activity/file-activity.module';
 
 @Module({
   imports: [
@@ -119,6 +120,7 @@ import { ExternalNodeModule } from './modules/external-node/external-node.module
     NodeModule,
     NodeShareModule,
     ExternalNodeModule,
+    FileActivityModule,
   ],
   controllers: [AppController],
   providers: [

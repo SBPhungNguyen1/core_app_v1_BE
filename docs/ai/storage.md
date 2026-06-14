@@ -27,10 +27,10 @@ Both providers implement `StorageClient`:
 
 `src/modules/node` exposes authenticated file/folder management APIs:
 
-- `GET /nodes` lists non-deleted nodes for the current user in the required `storage_provider_id`. Without `parent_id`, it returns root nodes only. With `parent_id`, it returns only direct children of that parent, not deeper descendants. Optional filters: `type`, `name`, plus paging/sort.
+- `GET /nodes` lists non-deleted nodes for the current user in the required `storage_provider_id`. Without `parent_id`, it returns root nodes only and `breadcrumb: []`. With `parent_id`, it returns only direct children of that parent, not deeper descendants, and includes a top-level `breadcrumb` from root to the current parent folder. Optional filters: `type`, `name`, plus paging/sort.
 - `GET /nodes/info` returns file/folder counts, size in bytes, and `storage_quota` for the resolved storage provider. `storage_quota.limit_bytes` comes from `NODE_STORAGE_QUOTA_BYTES`, `used_bytes` is active storage used by the current user in that provider, and `remaining_bytes` is never negative.
 - `GET /nodes/:id/detail` returns one non-deleted node the current user can
-  `view` in SpiceDB.
+  `view` in SpiceDB, with `breadcrumb` from root to the returned node.
 - `POST /nodes/folder` creates a folder.
 - `POST /nodes/file` uploads multipart field `file_upload`.
 - `GET /nodes/:id/download` streams file content. Folder download is not supported.
@@ -50,7 +50,7 @@ Node operations generally scope data by `created_by` and `is_deleted = 0`. If `p
 
 Active node storage is limited per user and storage provider by `NODE_STORAGE_QUOTA_BYTES` (default `16106127360`, 15 GiB). Upload, copy, and trash restore check the active usage before creating or restoring rows. Soft-deleted nodes do not count against active usage until they are restored.
 
-Node responses include only `id`, `name`, and `type` for nested `parent` and `storage_provider` objects.
+Node responses include only `id`, `name`, and `type` for nested `parent` and `storage_provider` objects. Node breadcrumbs are ordered by `depth ASC` and each item includes `id`, `name`, `type`, `parent_id`, and `depth`.
 
 Delete only updates DB soft-delete fields (`is_deleted`, `deleted_by`, `deleted_at`) on the selected node and descendants. It does not delete storage objects immediately. Trash management is scoped to `created_by = current user.id` for selecting top-level trash items and exposes only items with `deleted_at` in the last 30 days. When a selected trash item is a folder, permanent cleanup follows the folder path and includes all deleted descendants even when they were created by shared editors. `NodeTaskService` runs a daily cleanup job that permanently deletes provider objects and DB rows after retention. Manual permanent delete and empty trash use the same cleanup path. Cleanup processes deeper nodes before parents; if provider deletion fails for any node, that node plus related ancestors/descendants in the same cleanup batch are kept in DB so a later cleanup can retry the subtree. Provider "not found" responses are treated as already deleted, so the matching DB rows can still be permanently removed. Successful cleanup rows are permanently deleted from deepest depth to root depth.
 
@@ -60,6 +60,33 @@ Create/upload/copy write the provider object first and then save node rows insid
 `idx_nodes_path_gist` is a GiST index on `nodes.path` for `ltree` descendant/ancestor queries such as `path <@ parent_path` and `path @> child_path`.
 
 Run pending database migrations with `pnpm migration:run`. Revert the latest migration with `pnpm migration:revert`. Both scripts use `src/database/data-source.ts`, which loads database connection values from `.env`.
+
+## File activity
+
+`src/modules/file-activity` stores node-level activity rows in
+`file_activities`. TypeORM schema sync creates this table; migrations for this
+area should only cover database objects that entity sync cannot model safely,
+such as complex indexes. It records these actions after the main operation
+succeeds: `create_folder`, `upload`, `copy`, `move`, `delete`, `share_grant`,
+and `share_revoke`.
+
+`GET /file-activity/node/:nodeId` lists activity for one active node. The API
+checks SpiceDB `view` on that node before reading the table. Optional filters:
+`action`, `actor_user_id`, `date_range`, plus paging/sort. Activity is direct to
+the requested node only; folder activity does not expand into descendant node
+activity.
+
+Each row snapshots `node_id`, `node_name`, `node_type`, `parent_id`,
+`storage_provider_id`, `actor_user_id`, and `metadata`. Action metadata is
+intentionally small:
+
+- `create_folder`: parent id.
+- `upload`: file size and MIME type.
+- `copy`: copied node id/name and destination parent id.
+- `move`: previous parent id and current parent id.
+- `delete`: deletion timestamp.
+- `share_grant`: shared user id, new role, and previous role when applicable.
+- `share_revoke`: shared user id, revoked role, and revoke timestamp.
 
 ## Config
 

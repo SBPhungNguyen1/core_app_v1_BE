@@ -54,6 +54,9 @@ describe('NodeShareService', () => {
     deleteNodeRelation: jest.Mock;
     deleteNodeRelationshipQuietly: jest.Mock;
   };
+  let fileActivityService: {
+    recordNodeActivity: jest.Mock;
+  };
 
   const owner = { id: 'owner-1' };
   const sharedUser = { id: 'user-2' };
@@ -61,6 +64,8 @@ describe('NodeShareService', () => {
     id: 'node-1',
     name: 'Document',
     type: 'folder',
+    path: 'node_1',
+    depth: 0,
     created_by: owner.id,
     is_deleted: 0,
     parent: null,
@@ -103,12 +108,16 @@ describe('NodeShareService', () => {
       deleteNodeRelation: jest.fn().mockResolvedValue(undefined),
       deleteNodeRelationshipQuietly: jest.fn().mockResolvedValue(undefined),
     };
+    fileActivityService = {
+      recordNodeActivity: jest.fn().mockResolvedValue(null),
+    };
 
     service = new NodeShareService(
       nodeShareRepo as never,
       nodeRepo as never,
       userRepo as never,
       spiceDbService as never,
+      fileActivityService as never,
     );
   });
 
@@ -147,6 +156,16 @@ describe('NodeShareService', () => {
         status: 'active',
       }),
     );
+    expect(fileActivityService.recordNodeActivity).toHaveBeenCalledWith({
+      node,
+      action: 'share_grant',
+      actorUserId: owner.id,
+      metadata: {
+        share_with_user_id: sharedUser.id,
+        role: 'viewer',
+        previous_role: null,
+      },
+    });
     expect(result.share_with_user_id).toBe(sharedUser.id);
   });
 
@@ -275,6 +294,16 @@ describe('NodeShareService', () => {
         revoked_by: owner.id,
       }),
     );
+    expect(fileActivityService.recordNodeActivity).toHaveBeenCalledWith({
+      node,
+      action: 'share_revoke',
+      actorUserId: owner.id,
+      metadata: {
+        share_with_user_id: sharedUser.id,
+        role: 'editor',
+        revoked_at: expect.any(String),
+      },
+    });
   });
 
   it('checks permissions from SpiceDB only', async () => {
@@ -316,6 +345,7 @@ describe('NodeShareService', () => {
       'view',
     );
     expect(result.items[0].share.role).toBe('viewer');
+    expect(result.breadcrumb).toEqual([]);
   });
 
   it('filters stale direct projection rows without SpiceDB view permission', async () => {
@@ -337,6 +367,7 @@ describe('NodeShareService', () => {
 
     expect(result.items).toEqual([]);
     expect(result.total).toBe(0);
+    expect(result.breadcrumb).toEqual([]);
     expect(nodeShareRepo.getBuilder).not.toHaveBeenCalled();
   });
 
@@ -363,8 +394,29 @@ describe('NodeShareService', () => {
   });
 
   it('checks SpiceDB view before listing children of a shared folder', async () => {
-    const child = { ...node, id: 'node-2', parent: node };
-    nodeRepo.getBuilder.mockReturnValue(createBuilder([child]));
+    const parent = { ...node, path: 'root_1.node_1', depth: 1 };
+    const child = { ...node, id: 'node-2', parent };
+    const listBuilder = createBuilder([child]);
+    const breadcrumbBuilder = createBuilder([
+      {
+        id: 'root-1',
+        name: 'Root',
+        type: 'folder',
+        depth: 0,
+        parent: null,
+      },
+      {
+        id: node.id,
+        name: node.name,
+        type: node.type,
+        depth: 1,
+        parent: { id: 'root-1' },
+      },
+    ]);
+    nodeRepo.findOne.mockResolvedValueOnce(parent);
+    nodeRepo.getBuilder
+      .mockReturnValueOnce(listBuilder)
+      .mockReturnValueOnce(breadcrumbBuilder);
 
     const result = await service.sharedList(
       {
@@ -384,6 +436,26 @@ describe('NodeShareService', () => {
     );
     expect(nodeRepo.getBuilder).toHaveBeenCalledWith('node');
     expect(result.items[0].id).toBe('node-2');
+    expect(breadcrumbBuilder.where).toHaveBeenCalledWith(
+      'breadcrumb.path @> :path',
+      { path: 'root_1.node_1' },
+    );
+    expect(result.breadcrumb).toEqual([
+      {
+        id: 'root-1',
+        name: 'Root',
+        type: 'folder',
+        parent_id: null,
+        depth: 0,
+      },
+      {
+        id: node.id,
+        name: node.name,
+        type: node.type,
+        parent_id: 'root-1',
+        depth: 1,
+      },
+    ]);
   });
 
   it('lists users directly shared with a node from the projection', async () => {

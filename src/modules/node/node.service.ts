@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as path from 'path';
 import { In, LessThanOrEqual, MoreThanOrEqual, Repository } from 'typeorm';
-import { NodeEntity } from 'src/common/entities/node.entity';
+import { NodeEntity, NodeType } from 'src/common/entities/node.entity';
 import { NodeRepository } from 'src/common/repositories/node.repository';
 import { StorageProviderService } from '../storage-provider/storage-provider.service';
 import { UserEntity } from 'src/common/entities/user.entity';
@@ -27,11 +27,20 @@ import { NodeEmptyTrashDto } from './dto/node-empty-trash.dto';
 import { NodeInfoDto } from './dto/node-info.dto';
 import { SpiceDbService } from 'src/spicedb/spicedb.service';
 import { SpiceDbNodePermission } from 'src/spicedb/spicedb.types';
+import { FileActivityService } from '../file-activity/file-activity.service';
 
 interface NodeParentRelationshipSnapshot {
   nodeId: string;
   previousParentId: string | null;
   currentParentId: string | null;
+}
+
+export interface NodeBreadcrumbItem {
+  id: string;
+  name: string;
+  type: NodeType;
+  parent_id: string | null;
+  depth: number;
 }
 
 const DEFAULT_NODE_STORAGE_QUOTA_BYTES = 15 * 1024 * 1024 * 1024;
@@ -44,6 +53,7 @@ export class NodeService {
     private readonly i18n: I18nService,
     private readonly spiceDbService: SpiceDbService,
     private readonly configService: ConfigService,
+    private readonly fileActivityService: FileActivityService,
   ) {}
 
   private readonly logger = new Logger(NodeService.name);
@@ -134,15 +144,22 @@ export class NodeService {
       `node.${sortBy}`,
       data.sort_order,
     );
+    const breadcrumb = data.parent_id
+      ? await this.getBreadcrumbForListParent(data.parent_id, user)
+      : [];
     return {
       ...result,
       items: result.items.map((item) => this.toNodeResponse(item)),
+      breadcrumb,
     };
   }
 
   async detail(id: string, user: UserEntity) {
     const item = await this.findActiveNodeByPermission(id, user, 'view');
-    return this.toNodeResponse(item);
+    return {
+      ...this.toNodeResponse(item),
+      breadcrumb: await this.getNodeBreadcrumb(item),
+    };
   }
 
   async trashList(data: NodeTrashListDto, user: UserEntity) {
@@ -231,6 +248,14 @@ export class NodeService {
         });
         return created;
       });
+      await this.fileActivityService.recordNodeActivity({
+        node: item,
+        action: 'create_folder',
+        actorUserId: user.id,
+        metadata: {
+          parent_id: target.parent?.id ?? null,
+        },
+      });
       return this.toNodeResponse(item);
     } catch (error) {
       await this.deleteSpiceDbRelationshipsQuietly(createdNodeIds);
@@ -300,6 +325,15 @@ export class NodeService {
         });
         return created;
       });
+      await this.fileActivityService.recordNodeActivity({
+        node: item,
+        action: 'upload',
+        actorUserId: user.id,
+        metadata: {
+          size: item.size,
+          mime_type: item.mime_type,
+        },
+      });
       return this.toNodeResponse(item);
     } catch (error) {
       await this.deleteSpiceDbRelationshipsQuietly(createdNodeIds);
@@ -351,6 +385,16 @@ export class NodeService {
       item.updated_by = user.id;
     }
     await this.nodeRepo.save(allItems);
+    for (const item of allItems) {
+      await this.fileActivityService.recordNodeActivity({
+        node: item,
+        action: 'delete',
+        actorUserId: user.id,
+        metadata: {
+          deleted_at: deletedAt.toISOString(),
+        },
+      });
+    }
   }
 
   async restoreTrash(ids: string[], user: UserEntity) {
@@ -531,6 +575,15 @@ export class NodeService {
         syncStarted = true;
         await this.syncNodeRelationships(item, oldParent?.id ?? null);
       });
+      await this.fileActivityService.recordNodeActivity({
+        node: item,
+        action: 'move',
+        actorUserId: user.id,
+        metadata: {
+          previous_parent_id: oldParent?.id ?? null,
+          current_parent_id: targetParent?.id ?? null,
+        },
+      });
       return this.toNodeResponse(item);
     } catch (error) {
       if (syncStarted) {
@@ -591,6 +644,16 @@ export class NodeService {
           !targetParent,
         ),
       );
+      await this.fileActivityService.recordNodeActivity({
+        node: item,
+        action: 'copy',
+        actorUserId: user.id,
+        metadata: {
+          copied_node_id: copied.id,
+          copied_node_name: copied.name,
+          destination_parent_id: targetParent?.id ?? null,
+        },
+      });
       return this.toNodeResponse(copied);
     } catch (error) {
       await this.deleteSpiceDbRelationshipsQuietly(copiedNodeIds);
@@ -1530,6 +1593,43 @@ export class NodeService {
       ...item,
       parent: this.toNodeRelationResponse(item.parent),
       storage_provider: this.toNodeRelationResponse(item.storage_provider),
+    };
+  }
+
+  private async getBreadcrumbForListParent(id: string, user: UserEntity) {
+    const parent = await this.nodeRepo.findOne({
+      where: { id, created_by: user.id, is_deleted: 0 },
+      relations: { parent: true },
+    });
+    if (!parent) {
+      return [];
+    }
+    return this.getNodeBreadcrumb(parent);
+  }
+
+  private async getNodeBreadcrumb(item: NodeEntity): Promise<NodeBreadcrumbItem[]> {
+    if (!item.path) {
+      return [this.toNodeBreadcrumbResponse(item)];
+    }
+    const items = await this.nodeRepo
+      .getBuilder('breadcrumb')
+      .leftJoinAndSelect('breadcrumb.parent', 'parent')
+      .where('breadcrumb.path @> :path', { path: item.path })
+      .andWhere('breadcrumb.is_deleted = 0')
+      .orderBy('breadcrumb.depth', 'ASC')
+      .getMany();
+    return items.map((breadcrumbItem) =>
+      this.toNodeBreadcrumbResponse(breadcrumbItem),
+    );
+  }
+
+  private toNodeBreadcrumbResponse(item: NodeEntity): NodeBreadcrumbItem {
+    return {
+      id: item.id,
+      name: item.name,
+      type: item.type,
+      parent_id: item.parent?.id ?? null,
+      depth: item.depth,
     };
   }
 

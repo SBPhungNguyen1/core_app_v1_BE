@@ -7,11 +7,13 @@ import { NodeRepository } from 'src/common/repositories/node.repository';
 import { StorageProviderModule } from '../storage-provider/storage-provider.module';
 import { NodeTaskService } from './node-task.service';
 import { SpiceDbModule } from 'src/spicedb/spicedb.module';
+import { FileActivityModule } from '../file-activity/file-activity.module';
 
 @Module({
   imports: [
     StorageProviderModule,
     SpiceDbModule,
+    FileActivityModule,
     TypeOrmModule.forFeature([NodeEntity]),
   ],
   controllers: [NodeController],

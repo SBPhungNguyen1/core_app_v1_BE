@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { NodeShareEntity } from 'src/common/entities/node-share.entity';
-import { NodeEntity } from 'src/common/entities/node.entity';
+import { NodeEntity, NodeType } from 'src/common/entities/node.entity';
 import { NodeShareRepository } from 'src/common/repositories/node-share.repository';
 import { NodeRepository } from 'src/common/repositories/node.repository';
 import { getPagination, throwError } from 'src/common/helpers';
@@ -13,6 +13,7 @@ import { NodeShareGrantDto } from './dto/node-share-grant.dto';
 import { NodeShareRevokeDto } from './dto/node-share-revoke.dto';
 import { NodeShareListDto } from './dto/node-share-list.dto';
 import { NodeShareUserListDto } from './dto/node-share-user-list.dto';
+import { FileActivityService } from '../file-activity/file-activity.service';
 
 const ACTIVE_STATUS = 'active';
 const REVOKED_STATUS = 'revoked';
@@ -21,6 +22,14 @@ type NodeShareWithSharedUser = NodeShareEntity & {
   shared_user?: UserEntity;
 };
 
+export interface NodeShareBreadcrumbItem {
+  id: string;
+  name: string;
+  type: NodeType;
+  parent_id: string | null;
+  depth: number;
+}
+
 @Injectable()
 export class NodeShareService {
   constructor(
@@ -28,6 +37,7 @@ export class NodeShareService {
     private readonly nodeRepo: NodeRepository,
     private readonly userRepo: UserRepository,
     private readonly spiceDbService: SpiceDbService,
+    private readonly fileActivityService: FileActivityService,
   ) {}
 
   async grant(data: NodeShareGrantDto, user: UserEntity) {
@@ -93,7 +103,18 @@ export class NodeShareService {
       item.revoked_at = null;
       item.metadata = data.metadata ?? null;
       item.updated_by = user.id;
-      return this.toShareResponse(await this.nodeShareRepo.save(item));
+      const saved = await this.nodeShareRepo.save(item);
+      await this.fileActivityService.recordNodeActivity({
+        node,
+        action: 'share_grant',
+        actorUserId: user.id,
+        metadata: {
+          share_with_user_id: data.share_with_user_id,
+          role: data.role,
+          previous_role: oldActiveRole,
+        },
+      });
+      return this.toShareResponse(saved);
     } catch (error) {
       await this.spiceDbService.deleteNodeRelationshipQuietly({
         resourceType: 'node',
@@ -132,7 +153,18 @@ export class NodeShareService {
       item.revoked_by = user.id;
       item.revoked_at = new Date();
       item.updated_by = user.id;
-      return this.toShareResponse(await this.nodeShareRepo.save(item));
+      const saved = await this.nodeShareRepo.save(item);
+      await this.fileActivityService.recordNodeActivity({
+        node,
+        action: 'share_revoke',
+        actorUserId: user.id,
+        metadata: {
+          share_with_user_id: data.share_with_user_id,
+          role: this.requireShareRole(item.role),
+          revoked_at: item.revoked_at.toISOString(),
+        },
+      });
+      return this.toShareResponse(saved);
     } catch (error) {
       await this.restoreRelationshipQuietly(
         node.id,
@@ -184,7 +216,7 @@ export class NodeShareService {
       'view',
     );
     if (allowedNodeIds.length === 0) {
-      return { items: [], total: 0 };
+      return { items: [], total: 0, breadcrumb: [] };
     }
 
     const builder = this.nodeShareRepo
@@ -218,6 +250,7 @@ export class NodeShareService {
       items: result.items.map((item) =>
         this.toSharedNodeResponse(item.node, item),
       ),
+      breadcrumb: [],
     };
   }
 
@@ -287,7 +320,7 @@ export class NodeShareService {
   }
 
   private async sharedChildrenList(data: NodeShareListDto, user: UserEntity) {
-    await this.findActiveNode(data.parent_id!);
+    const parent = await this.findActiveNode(data.parent_id!);
     await this.requireNodePermission(data.parent_id!, user.id, 'view');
 
     const builder = this.nodeRepo
@@ -314,6 +347,7 @@ export class NodeShareService {
     return {
       ...result,
       items: result.items.map((item) => this.toSharedNodeResponse(item)),
+      breadcrumb: await this.getNodeBreadcrumb(parent),
     };
   }
 
@@ -431,6 +465,34 @@ export class NodeShareService {
         created_at: item.created_at,
         updated_at: item.updated_at,
       },
+    };
+  }
+
+  private async getNodeBreadcrumb(
+    item: NodeEntity,
+  ): Promise<NodeShareBreadcrumbItem[]> {
+    if (!item.path) {
+      return [this.toNodeBreadcrumbResponse(item)];
+    }
+    const items = await this.nodeRepo
+      .getBuilder('breadcrumb')
+      .leftJoinAndSelect('breadcrumb.parent', 'parent')
+      .where('breadcrumb.path @> :path', { path: item.path })
+      .andWhere('breadcrumb.is_deleted = 0')
+      .orderBy('breadcrumb.depth', 'ASC')
+      .getMany();
+    return items.map((breadcrumbItem) =>
+      this.toNodeBreadcrumbResponse(breadcrumbItem),
+    );
+  }
+
+  private toNodeBreadcrumbResponse(item: NodeEntity): NodeShareBreadcrumbItem {
+    return {
+      id: item.id,
+      name: item.name,
+      type: item.type,
+      parent_id: item.parent?.id ?? null,
+      depth: item.depth,
     };
   }
 

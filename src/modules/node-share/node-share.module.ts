@@ -10,11 +10,13 @@ import { NodeShareRepository } from 'src/common/repositories/node-share.reposito
 import { NodeRepository } from 'src/common/repositories/node.repository';
 import { UserRepository } from 'src/common/repositories/user.repository';
 import { SpiceDbModule } from 'src/spicedb/spicedb.module';
+import { FileActivityModule } from '../file-activity/file-activity.module';
 
 @Module({
   imports: [
     NodeModule,
     SpiceDbModule,
+    FileActivityModule,
     TypeOrmModule.forFeature([NodeEntity, NodeShareEntity, UserEntity]),
   ],
   controllers: [NodeShareController],

@@ -122,6 +122,9 @@ describe('NodeService', () => {
     touchNodeParentRelation: jest.Mock;
     checkNodePermission: jest.Mock;
   };
+  let fileActivityService: {
+    recordNodeActivity: jest.Mock;
+  };
   let idCounter: number;
 
   beforeEach(async () => {
@@ -191,6 +194,9 @@ describe('NodeService', () => {
       touchNodeParentRelation: jest.fn().mockResolvedValue(undefined),
       checkNodePermission: jest.fn().mockResolvedValue(true),
     };
+    fileActivityService = {
+      recordNodeActivity: jest.fn().mockResolvedValue(null),
+    };
     jest.mocked(createStorageClient).mockReturnValue(storageClient as never);
 
     const module: TestingModule = await Test.createTestingModule({
@@ -218,6 +224,7 @@ describe('NodeService', () => {
             { t: jest.fn((key: string) => key) } as never,
             spiceDbService as never,
             configService as never,
+            fileActivityService as never,
           ),
       })
       .compile();
@@ -243,6 +250,18 @@ describe('NodeService', () => {
       expect.objectContaining({ id: 'node-1', path: 'node_1' }),
       { syncOwner: true },
     );
+    expect(fileActivityService.recordNodeActivity).toHaveBeenCalledWith({
+      node: expect.objectContaining({
+        id: 'node-1',
+        name: 'Documents',
+        type: 'folder',
+      }),
+      action: 'create_folder',
+      actorUserId: user.id,
+      metadata: {
+        parent_id: null,
+      },
+    });
   });
 
   it('creates a folder inside a shared folder with parent inheritance only', async () => {
@@ -349,7 +368,7 @@ describe('NodeService', () => {
     const builder = createBuilder({ manyAndCount: [[], 0] });
     nodeRepo.getBuilder.mockReturnValueOnce(builder);
 
-    await service.list(
+    const result = await service.list(
       {
         page: 1,
         limit: 10,
@@ -371,6 +390,7 @@ describe('NodeService', () => {
       'parent.id = :parent_id',
       expect.anything(),
     );
+    expect(result.breadcrumb).toEqual([]);
   });
 
   it('lists only direct children when parent_id is provided', async () => {
@@ -402,6 +422,72 @@ describe('NodeService', () => {
       'node.path <@ :parent_path',
       expect.anything(),
     );
+  });
+
+  it('returns breadcrumb to the current folder in list results', async () => {
+    const listBuilder = createBuilder({ manyAndCount: [[], 0] });
+    const breadcrumbBuilder = createBuilder({
+      many: [
+        {
+          id: 'root-1',
+          name: 'Root',
+          type: 'folder',
+          depth: 0,
+          parent: null,
+        },
+        {
+          id: 'parent-1',
+          name: 'Parent',
+          type: 'folder',
+          depth: 1,
+          parent: { id: 'root-1' },
+        },
+      ],
+    });
+    nodeRepo.getBuilder
+      .mockReturnValueOnce(listBuilder)
+      .mockReturnValueOnce(breadcrumbBuilder);
+    nodeRepo.findOne.mockResolvedValueOnce({
+      id: 'parent-1',
+      name: 'Parent',
+      type: 'folder',
+      path: 'root_1.parent_1',
+      depth: 1,
+      parent: { id: 'root-1' },
+    });
+
+    const result = await service.list(
+      {
+        page: 1,
+        limit: 10,
+        sort_by: 'created_at',
+        sort_order: 'DESC',
+        parent_id: 'parent-1',
+        storage_provider_id: provider.id,
+      },
+      user as never,
+    );
+
+    expect(breadcrumbBuilder.where).toHaveBeenCalledWith(
+      'breadcrumb.path @> :path',
+      { path: 'root_1.parent_1' },
+    );
+    expect(result.breadcrumb).toEqual([
+      {
+        id: 'root-1',
+        name: 'Root',
+        type: 'folder',
+        parent_id: null,
+        depth: 0,
+      },
+      {
+        id: 'parent-1',
+        name: 'Parent',
+        type: 'folder',
+        parent_id: 'root-1',
+        depth: 1,
+      },
+    ]);
   });
 
   it('returns storage quota bytes in storage info', async () => {
@@ -498,6 +584,8 @@ describe('NodeService', () => {
       id: 'node-1',
       name: 'hello.txt',
       type: 'file',
+      path: 'root_1.parent_1.node_1',
+      depth: 2,
       parent: {
         id: 'parent-1',
         name: 'Parent',
@@ -511,6 +599,32 @@ describe('NodeService', () => {
         status: 1,
       },
     });
+    const breadcrumbBuilder = createBuilder({
+      many: [
+        {
+          id: 'root-1',
+          name: 'Root',
+          type: 'folder',
+          depth: 0,
+          parent: null,
+        },
+        {
+          id: 'parent-1',
+          name: 'Parent',
+          type: 'folder',
+          depth: 1,
+          parent: { id: 'root-1' },
+        },
+        {
+          id: 'node-1',
+          name: 'hello.txt',
+          type: 'file',
+          depth: 2,
+          parent: { id: 'parent-1' },
+        },
+      ],
+    });
+    nodeRepo.getBuilder.mockReturnValueOnce(breadcrumbBuilder);
 
     const result = await service.detail('node-1', user as never);
 
@@ -529,6 +643,29 @@ describe('NodeService', () => {
       name: 'MinIO Storage',
       type: StorageProviderType.MINIO,
     });
+    expect(result.breadcrumb).toEqual([
+      {
+        id: 'root-1',
+        name: 'Root',
+        type: 'folder',
+        parent_id: null,
+        depth: 0,
+      },
+      {
+        id: 'parent-1',
+        name: 'Parent',
+        type: 'folder',
+        parent_id: 'root-1',
+        depth: 1,
+      },
+      {
+        id: 'node-1',
+        name: 'hello.txt',
+        type: 'file',
+        parent_id: 'parent-1',
+        depth: 2,
+      },
+    ]);
   });
 
   it('uploads a file into the default provider', async () => {
@@ -552,6 +689,19 @@ describe('NodeService', () => {
     });
     expect(item.extension).toBe('txt');
     expect(item.checksum).toBe('etag');
+    expect(fileActivityService.recordNodeActivity).toHaveBeenCalledWith({
+      node: expect.objectContaining({
+        id: 'node-1',
+        name: 'hello.txt',
+        type: 'file',
+      }),
+      action: 'upload',
+      actorUserId: user.id,
+      metadata: {
+        size: 5,
+        mime_type: 'text/plain',
+      },
+    });
   });
 
   it('uploads a file into a shared folder when the user has edit permission', async () => {
@@ -742,6 +892,15 @@ describe('NodeService', () => {
     expect(descendantsBuilder.where).toHaveBeenCalledWith('1 = 1');
     expect(storageClient.deleteNode).not.toHaveBeenCalled();
     expect(nodeRepo.save).toHaveBeenCalledWith([folder, child]);
+    expect(fileActivityService.recordNodeActivity).toHaveBeenCalledTimes(2);
+    expect(fileActivityService.recordNodeActivity).toHaveBeenCalledWith({
+      node: folder,
+      action: 'delete',
+      actorUserId: user.id,
+      metadata: {
+        deleted_at: expect.any(String),
+      },
+    });
   });
 
   it('rejects restore when SpiceDB sync fails inside the transaction', async () => {
@@ -990,6 +1149,18 @@ describe('NodeService', () => {
     expect(moved.path).toBe('node_3.node_1');
     expect(child.path).toBe('node_3.node_1.node_2');
     expect(child.storage_key).toBe('Archive/Documents/hello.txt');
+    expect(fileActivityService.recordNodeActivity).toHaveBeenCalledWith({
+      node: expect.objectContaining({
+        id: 'node-1',
+        parent: targetParent,
+      }),
+      action: 'move',
+      actorUserId: user.id,
+      metadata: {
+        previous_parent_id: null,
+        current_parent_id: targetParent.id,
+      },
+    });
   });
 
   it('syncs SpiceDB parent relation when moving between shared folders', async () => {
@@ -1383,6 +1554,16 @@ describe('NodeService', () => {
       destinationParentKey: 'Documents Copy/',
     });
     expect(copied.name).toBe('Documents Copy');
+    expect(fileActivityService.recordNodeActivity).toHaveBeenCalledWith({
+      node: folder,
+      action: 'copy',
+      actorUserId: user.id,
+      metadata: {
+        copied_node_id: 'node-1',
+        copied_node_name: 'Documents Copy',
+        destination_parent_id: null,
+      },
+    });
   });
 
   it('copies a shared file into a shared folder with parent inheritance only', async () => {

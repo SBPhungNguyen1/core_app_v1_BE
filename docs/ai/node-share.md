@@ -42,18 +42,23 @@ endpoints such as Docker service names still require `SPICEDB_INSECURE=true`.
 ## API behavior
 
 `POST /node-share/grant` checks `share` in SpiceDB, writes the `viewer` or
-`editor` relationship, then upserts the active `node_shares` projection row.
+`editor` relationship, then upserts the active `node_shares` projection row. On
+success it records `share_grant` in `file_activities`.
 
 `POST /node-share/revoke` checks `share`, deletes the stored SpiceDB
-relationship, then marks the projection row as `revoked`.
+relationship, then marks the projection row as `revoked`. On success it records
+`share_revoke` in `file_activities`.
 
 `GET /node-share/:nodeId/permission` checks `view`, `edit`, `delete`, and
 `share` directly in SpiceDB.
 
 `GET /node-share/shared-with-me` uses SpiceDB lookup for `view` first, then
 pages direct share rows from `node_shares` whose node IDs are still visible.
-When browsing a shared folder with `parent_id`, the service first checks `view`
-in SpiceDB and then lists active child nodes from `nodes`.
+The root shared list returns `breadcrumb: []`. When browsing a shared folder
+with `parent_id`, the service first checks `view` in SpiceDB and then lists
+active child nodes from `nodes`; the response includes `breadcrumb` from root to
+the current parent folder. Breadcrumb items are ordered by `depth ASC` and
+include `id`, `name`, `type`, `parent_id`, and `depth`.
 
 `GET /node-share/:nodeId/shared-users` checks `share` in SpiceDB, then pages
 active direct share rows for that node from `node_shares` and joins safe user
