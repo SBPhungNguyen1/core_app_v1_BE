@@ -1,6 +1,9 @@
+import type { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from 'src/app.module';
 import { ExternalNodeSyncService } from './external-node-sync.service';
+
+const APP_CLOSE_TIMEOUT_MS = 5_000;
 
 async function main() {
   const app = await NestFactory.createApplicationContext(AppModule);
@@ -12,7 +15,23 @@ async function main() {
       : await service.syncAll();
     console.log(JSON.stringify(result));
   } finally {
-    await app.close();
+    await closeApp(app);
+  }
+}
+
+async function closeApp(app: INestApplicationContext) {
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      app.close(),
+      new Promise<void>((resolve) => {
+        timeout = setTimeout(resolve, APP_CLOSE_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timeout) {
+      clearTimeout(timeout);
+    }
   }
 }
 
@@ -22,7 +41,11 @@ function getArgValue(name: string) {
   return arg ? arg.slice(prefix.length) : undefined;
 }
 
-void main().catch((error) => {
-  console.error('External node sync failed', error);
-  process.exit(1);
-});
+void main()
+  .then(() => {
+    process.exit(0);
+  })
+  .catch((error) => {
+    console.error('External node sync failed', error);
+    process.exit(1);
+  });

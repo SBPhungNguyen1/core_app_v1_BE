@@ -28,8 +28,8 @@ build:
 
 deploy:
   stage: update_manifest
-  # tags:
-  #   - deploy
+  tags:
+    - deploy
   script:
     - APP_VERSION=$(jq -r .version package.json)
     - |

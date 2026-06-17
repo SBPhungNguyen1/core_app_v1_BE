@@ -145,6 +145,13 @@ Kết quả script trả JSON:
 {"scanned":10,"synced":8,"skipped":1,"inactivated":1}
 ```
 
+Script bootstrap `AppModule` để dùng lại đầy đủ cấu hình database, MinIO và
+repository. Vì `AppModule` cũng khởi tạo các provider dài hạn như i18n watcher,
+schedule và BullMQ queue/consumer, entrypoint CLI phải đóng Nest context rồi gọi
+`process.exit(0)` sau khi in kết quả. Nếu cleanup của provider bên thứ ba giữ
+event loop quá lâu, script dùng timeout ngắn cho `app.close()` để không bị treo
+sau khi sync đã hoàn tất.
+
 Ý nghĩa:
 
 - `scanned`: số object đã duyệt.

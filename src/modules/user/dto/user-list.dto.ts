@@ -43,4 +43,12 @@ export class UserListDto extends BaseListDto {
   @IsInt()
   @IsIn([-1, 0, 1])
   status?: number;
+
+  @ApiProperty({ example: 0, description: 'Include admin users' })
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @IsIn([0, 1])
+  include_admin?: 0 | 1;
 }

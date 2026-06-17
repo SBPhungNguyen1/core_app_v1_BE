@@ -16,7 +16,7 @@ export class StartModule implements OnModuleInit {
   private readonly logger = new Logger(StartModule.name);
 
   async onModuleInit() {
-    await this.startService.createAdmin();
-    this.logger.log('Admin user created or already exists');
+    // await this.startService.createAdmin();
+    // this.logger.log('Admin user created or already exists');
   }
 }

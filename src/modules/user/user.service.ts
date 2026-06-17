@@ -63,7 +63,9 @@ export class UserService {
 
   async list(data: UserListDto, user: UserEntity) {
     const builder = this.userRepo.getBuilder('u');
-    builder.andWhere('u.is_admin = 0');
+    if (data.include_admin !== 1) {
+      builder.andWhere('u.is_admin = 0');
+    }
     builder.andWhere('u.id != :current_user_id', {
       current_user_id: user.id,
     });
