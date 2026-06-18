@@ -28,12 +28,14 @@ ENV NODE_ENV=production \
     TZ=Asia/Ho_Chi_Minh
 
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
-
+RUN npm install -g pnpm@9
 WORKDIR /app
 
 COPY --from=deps --chown=appuser:appgroup /app/node_modules ./node_modules
 COPY --from=builder --chown=appuser:appgroup /app/dist ./dist
 COPY --from=builder --chown=appuser:appgroup /app/package.json ./package.json
+COPY --from=builder --chown=appuser:appgroup /app/pnpm-lock.yaml ./pnpm-lock.yaml
+
 
 RUN mkdir -p uploads && chown appuser:appgroup uploads
 
