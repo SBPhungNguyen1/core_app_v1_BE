@@ -130,6 +130,7 @@ src/modules/external-node/sync-external-nodes.ts
 Chạy full sync:
 
 ```bash
+pnpm build
 pnpm external-nodes:sync
 ```
 

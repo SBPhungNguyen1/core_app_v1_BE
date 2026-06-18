@@ -171,6 +171,9 @@ Ghi chú:
 
 ## Database và migration
 
+Các lệnh vận hành bên dưới chạy JavaScript đã biên dịch trong `dist`, vì
+vậy cần chạy `pnpm build` trước trên cả local và production.
+
 Ứng dụng hiện cấu hình TypeORM `synchronize: true` trong `AppModule`, nên entity schema được đồng bộ khi app khởi động. Tuy vậy, một số database object/raw index vẫn cần migration, ví dụ `ltree`, GiST index cho `path`, unique partial index cho `node_shares`, và index tối ưu aggregate external nodes.
 
 Chạy migration:
@@ -193,7 +196,9 @@ Revert migration mới nhất:
 pnpm migration:revert
 ```
 
-Các migration hiện có nằm trong `src/database/migrations`. TypeORM CLI dùng datasource tại `src/database/data-source.ts` và đọc cấu hình từ `.env`.
+Các migration hiện có nằm trong `src/database/migrations`. Sau khi build,
+TypeORM CLI dùng datasource tại `dist/database/data-source.js` và đọc cấu hình
+từ `.env`.
 
 Sau khi bật SpiceDB cho dữ liệu node đã tồn tại, backfill relationship:
 
@@ -206,6 +211,7 @@ pnpm spicedb:backfill-nodes
 Trước khi start server ở môi trường mới, đảm bảo đã chạy:
 
 ```bash
+pnpm build
 pnpm migration:run
 pnpm spicedb:write-schema
 ```
@@ -295,6 +301,7 @@ External nodes là bản chiếu metadata từ MinIO ngoài vào database. Backe
 Chạy full sync:
 
 ```bash
+pnpm build
 pnpm external-nodes:sync
 ```
 
@@ -372,11 +379,15 @@ Deploy cập nhật source:
 ```bash
 git pull
 pnpm install
+pnpm build
 pnpm migration:run
 pnpm spicedb:write-schema
-pnpm build
 pm2 reload uhs_core_app_v1_be --update-env
 ```
+
+Artifact production tối thiểu cần có `dist`, `package.json`, lockfile và các
+production dependencies. Không cần copy TypeScript source hoặc cài devDependencies
+để chạy các lệnh migration, SpiceDB và external node sync sau khi build.
 
 ## Cấu trúc thư mục
 

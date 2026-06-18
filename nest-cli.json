@@ -6,7 +6,8 @@
     "deleteOutDir": true,
     "assets": [
       { "include": "i18n/**/*", "watchAssets": true },
-      { "include": "mail-templates/**/*", "watchAssets": true }
+      { "include": "mail-templates/**/*", "watchAssets": true },
+      { "include": "spicedb/**/*.zed", "watchAssets": true }
     ]
   }
 }
