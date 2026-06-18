@@ -11,6 +11,7 @@ Schema: `src/spicedb/file-permission.schema.zed`.
 Write or update the schema in SpiceDB with:
 
 ```bash
+pnpm build
 pnpm spicedb:write-schema
 ```
 
@@ -127,6 +128,7 @@ folders so inherited shares keep matching the database tree.
 Existing active nodes created before SpiceDB sync was enabled must be backfilled:
 
 ```bash
+pnpm build
 pnpm spicedb:backfill-nodes
 ```
 

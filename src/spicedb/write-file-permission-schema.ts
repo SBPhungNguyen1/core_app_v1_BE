@@ -2,12 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { v1 } from '@authzed/authzed-node';
 
-const SCHEMA_PATH = path.resolve(
-  process.cwd(),
-  'src',
-  'spicedb',
-  'file-permission.schema.zed',
-);
+const SCHEMA_PATH = path.resolve(__dirname, 'file-permission.schema.zed');
 
 async function main() {
   loadEnvFile();

@@ -59,7 +59,7 @@ Create/upload/copy write the provider object first and then save node rows insid
 `path` stores an `ltree` hierarchy built from sanitized node UUIDs, and `depth` is recalculated when moving/copying folder trees. Moving or renaming a folder updates descendant `path`, `depth`, and storage key prefix for both active and soft-deleted descendants so deferred cleanup can still delete MinIO objects after the folder prefix changes.
 `idx_nodes_path_gist` is a GiST index on `nodes.path` for `ltree` descendant/ancestor queries such as `path <@ parent_path` and `path @> child_path`.
 
-Run pending database migrations with `pnpm migration:run`. Revert the latest migration with `pnpm migration:revert`. Both scripts use `src/database/data-source.ts`, which loads database connection values from `.env`.
+Run `pnpm build` first, then run pending database migrations with `pnpm migration:run`. Revert the latest migration with `pnpm migration:revert`. Both scripts use the compiled `dist/database/data-source.js`, which loads database connection values from `.env`.
 
 ## File activity
 
